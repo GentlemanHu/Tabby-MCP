@@ -329,6 +329,7 @@ For clients that don't support SSE, use the STDIO bridge:
 | Confirm SFTP Operations | Apply the approval dialog to sensitive SFTP operations (`send_input` always follows command confirmation) | true |
 | Session Tracking | Use stable UUIDs | true |
 | Background Execution | Run without focus | false |
+| Start restored tabs in the background | Let `exec_command` / `send_input` start a tab restored at launch without switching to it | false |
 | SFTP Enabled | Enable SFTP tools | true |
 | Environment Detection | Expose `get_session_environment` | false |
 | Command execution | Per tab/profile rules for `exec_command`: mode, wrapper template, prompt regex, Enter key, idle time | none (auto) |
@@ -357,7 +358,9 @@ Click **Approve** or **Reject** to resolve an approval prompt. Clicking the back
 - Override per call with `shell`, `promptPattern`, `idleMs` and `lineEnding`, or per tab/profile in **Settings → MCP → Command execution**.
 - With Stream Capture on, only the POSIX drivers read the stream; the other modes read the screen.
 
-> ⚠️ PowerShell, cmd.exe, OSC 133 and RouterOS handling ships in 1.9.0-rc.1 and has not been verified on real Windows or RouterOS systems yet ([Issue #18](https://github.com/GentlemanHu/Tabby-MCP/issues/18)).
+- If auto detection picks cmd.exe but PowerShell refuses the line while parsing it, nothing has run, so the command is sent again as PowerShell (`retried: true`) and the prompt is remembered. Results from auto detection include the `promptLine` they were based on.
+
+> ⚠️ Prerelease. Tested by a user ([Issue #18](https://github.com/GentlemanHu/Tabby-MCP/issues/18)) with CMD and PowerShell 5.1 over Tabby SSH profiles and RouterOS 7.25.1 in raw mode. OSC 133 and templates have not been tested on real systems yet.
 
 ---
 
@@ -372,6 +375,8 @@ Enable this mode to allow MCP commands to run **without switching focus** to the
 > - If you type in the target terminal while AI is running, input will conflict
 > - For split panes, commands go to the `sessionId` target, not the focused pane
 > - Dangerous commands could run without you noticing
+
+> **Restored tabs:** Tabby starts a tab restored at launch (including its SSH connection) only when it is first shown. Until then `get_session_list` reports `terminalReady: false`, `get_terminal_buffer` returns `terminalNotReady`, and `exec_command` / `send_input` return `terminalNotReady` unless they switch to the tab anyway (Background Execution off with auto-focus on) or **Start restored tabs in the background** is enabled. That option starts the tab where it is, without showing it, and returns keyboard focus to where it was; if that does not work it shows the tab briefly and switches back.
 
 > ✅ **Recommended:** Keep Pair Programming Mode, confirmation dialogs, and file-operation confirmation enabled. The server binds to `127.0.0.1` unless Listen address is changed; the direct `/api/tool/:name` compatibility API is disabled by default.
 
@@ -420,6 +425,14 @@ This project builds upon the work of [tabby-mcp-server](https://github.com/thuan
 ---
 
 ## 📝 Changelog
+
+### v1.9.0-rc.2 (2026-12-01) — prerelease
+
+> ⚠️ **Prerelease, published to GitHub only (not on npm).**
+
+- PowerShell prompts are recognized when other text precedes `PS ` on the row (seen with SSH started from a local shell). A cmd.exe wrapper that PowerShell rejects while parsing is re-sent as PowerShell, and the prompt is remembered ([Issue #18](https://github.com/GentlemanHu/Tabby-MCP/issues/18)).
+- Restored tabs that have not been shown yet are reported (`terminalReady`, `terminalNotReady`) instead of returning empty output or timing out. New option **Start restored tabs in the background** ([Issue #18](https://github.com/GentlemanHu/Tabby-MCP/issues/18)).
+- `quick_connect` finds serial and other quick-connect providers on current Tabby versions, which no longer set `supportsQuickConnect`.
 
 ### v1.9.0-rc.1 (2026-11-25) — prerelease
 

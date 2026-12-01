@@ -2,6 +2,18 @@
 
 All notable changes to Tabby-MCP will be documented in this file.
 
+## [1.9.0-rc.2] - 2026-12-01
+
+> ⚠️ **Prerelease.** Published to GitHub only, not to npm. User testing of rc.1 ([Issue #18](https://github.com/GentlemanHu/Tabby-MCP/issues/18)): CMD and PowerShell 5.1 over Tabby SSH profiles and RouterOS 7.25.1 work; the fixes below address the problems found.
+
+### 🐛 Fixed
+- **PowerShell detected as cmd.exe when SSH was started from a local shell** ([Issue #18](https://github.com/GentlemanHu/Tabby-MCP/issues/18)): `PS ` is recognized after other text on the row, as long as a location follows (`C:\`, `HKLM:\`, `\\server`, `/`, `~`, `Provider::`), so `C:\Program Files\PS tools>` stays cmd. When the cmd.exe wrapper is rejected by the PowerShell parser (`ParserError` / `AmpersandNotAllowed`), nothing has run, so the command is re-sent once as PowerShell (`retried: true`) and the prompt is remembered. If PowerShell rejects it too, the prompt falls back to raw mode. Auto-detected results include `promptLine`.
+- **Restored tabs returned empty buffers and timed out** ([Issue #18](https://github.com/GentlemanHu/Tabby-MCP/issues/18)): Tabby starts a restored tab, including its SSH connection, only when it is first shown. `get_session_list` reports `terminalReady`; `get_terminal_buffer` returns `terminalNotReady` instead of empty content and never starts a session; `exec_command` waits for the tab it switched to, and otherwise returns `terminalNotReady` with a hint. `send_input` no longer drops input into an unstarted tab.
+- **`quick_connect` on current Tabby**: providers are found by `supportsQuickConnect` (older Tabby) or by implementing `quickConnect()` (current Tabby, which dropped the flag on serial and SSH). Serial quick connect is checked against the Tabby source only; no serial device was available.
+
+### ✨ Added
+- **Start restored tabs in the background** (Settings → MCP → Background Execution, off by default): `exec_command` and `send_input` start an unstarted restored tab where it is, without showing it, then wait for the session to open and the prompt to settle. Keyboard focus is returned to where it was. If that does not start the tab, it is shown briefly and the previous tab is selected again. SSH authentication prompts are reported for `submit_keyboard_interactive_response`.
+
 ## [1.9.0-rc.1] - 2026-11-25
 
 > ⚠️ **Prerelease.** Published to GitHub only, not to npm. PowerShell, cmd.exe, OSC 133 and RouterOS paths are covered by unit tests but not yet verified on real Windows or RouterOS systems.

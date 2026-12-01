@@ -151,8 +151,15 @@ export class TabManagementToolCategory extends BaseToolCategory {
         return null;
     }
 
+    /**
+     * Older Tabby marks quick-connect providers with `supportsQuickConnect` (others set it to false and
+     * inherit a stub quickConnect). Current Tabby dropped the flag on most providers (serial, ssh) and
+     * only quick-connect providers implement quickConnect().
+     */
     private getQuickConnectProviders(): any[] {
-        return this.profilesService.getProviders().filter(provider => provider.supportsQuickConnect);
+        return this.profilesService.getProviders().filter((provider: any) =>
+            provider.supportsQuickConnect === true ||
+            (provider.supportsQuickConnect === undefined && typeof provider.quickConnect === 'function'));
     }
 
     private getQuickConnectProvider(providerId: string): any | null {

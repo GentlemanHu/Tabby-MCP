@@ -37,7 +37,8 @@ export class McpConfigProvider extends ConfigProvider {
             },
             // Background execution mode - allows MCP to run commands without focusing the terminal
             backgroundExecution: {
-                enabled: false              // Default: false (focus terminal for visibility/safety)
+                enabled: false,             // Default: false (focus terminal for visibility/safety)
+                wakeRestoredTabs: false     // Start never-shown restored tabs without switching to them
             },
             // Compatibility/debug endpoint: POST /api/tool/:name (disabled by default)
             directToolApi: {

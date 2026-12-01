@@ -48,6 +48,8 @@
     "mcp.backgroundExecution.desc": "Control whether MCP operations run in the background without switching focus",
     "mcp.backgroundExecution.enable": "Enable Background Execution Mode",
     "mcp.backgroundExecution.enable.desc": "When enabled, AI commands execute without switching focus to the target terminal. You can continue working on other tabs while AI runs commands in the background.",
+    "mcp.backgroundExecution.wakeRestored": "Start restored tabs in the background",
+    "mcp.backgroundExecution.wakeRestored.desc": "Tabby starts a tab restored at launch, including its SSH connection, only when you first open it. With this on, exec_command and send_input start such a tab without switching to it. If that fails, the tab is shown briefly and you return to the tab you were on.",
     "mcp.backgroundExecution.warning.title": "Background Execution Risks:",
     "mcp.backgroundExecution.warning.visibility": "Limited Visibility: You won't see commands executing in real-time",
     "mcp.backgroundExecution.warning.conflicts": "Input Conflicts: If you type in the target terminal while AI is running, input will mix and cause errors",

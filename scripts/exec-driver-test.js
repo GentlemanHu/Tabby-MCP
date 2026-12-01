@@ -39,6 +39,13 @@ test('prompt classification', () => {
         ['PS /home/me> ', 'powershell'],
         ['C:\\Users\\User>', 'cmd'],
         ['user@HOST C:\\Users\\User>', 'cmd'],
+        ['   PS C:\\Users\\me> ', 'powershell'],
+        ['                                        PS C:\\Users\\me>', 'powershell'],
+        ['Windows PowerShell  PS C:\\Users\\me>', 'powershell'],
+        ['PS HKLM:\\Software> ', 'powershell'],
+        ['PS Microsoft.PowerShell.Core\\FileSystem::\\\\srv\\share> ', 'powershell'],
+        ['PS ~> ', 'powershell'],
+        ['C:\\Program Files\\PS tools>', 'cmd'],
         ['[admin@MikroTik] > ', 'routeros'],
         ['[admin@MikroTik] /ip address> ', 'routeros'],
         ['me@box:~$ ', 'posix'],
@@ -63,8 +70,12 @@ test('auto mode keeps POSIX detection unless evidence is clear', () => {
     assert.equal(d.resolveAutoMode({ ...base, promptLine: '', shellPath: 'C:\\Windows\\system32\\cmd.exe' }).mode, 'cmd');
     assert.equal(d.resolveAutoMode({ ...base, promptLine: 'me@box:~$', shellPath: 'powershell.exe' }).mode, null,
         'a POSIX prompt wins over the profile executable (e.g. WSL started from PowerShell)');
-    assert.equal(d.resolveAutoMode({ ...base, promptLine: 'Router#', learnedRawPrompt: 'Router#' }).mode, 'raw');
-    assert.equal(d.resolveAutoMode({ ...base, promptLine: 'me@box:~$', learnedRawPrompt: 'Router#' }).mode, null);
+    assert.equal(d.resolveAutoMode({ ...base, promptLine: 'Router#', learned: { prompt: 'Router#', mode: 'raw' } }).mode, 'raw');
+    assert.equal(d.resolveAutoMode({ ...base, promptLine: 'me@box:~$', learned: { prompt: 'Router#', mode: 'raw' } }).mode, null);
+    assert.equal(d.resolveAutoMode({ ...base, promptLine: '   C:\\Users\\me>', learned: { prompt: '   C:\\Users\\me>', mode: 'powershell' } }).mode,
+        'powershell', 'a prompt learned as PowerShell keeps PowerShell');
+    assert.equal(d.resolveAutoMode({ ...base, promptLine: 'C:\\Users\\me>', learned: { prompt: 'PS C:\\Users\\me>', mode: 'powershell' } }).mode,
+        'cmd', 'switching from PowerShell to cmd in the same tab is still detected');
     assert.equal(d.resolveAutoMode({ ...base, promptLine: 'PS C:\\> ', osc133Seen: true }).mode, 'osc133');
     assert.equal(d.resolveAutoMode({ ...base, promptLine: 'me@box:~$', osc133Seen: true }).mode, null,
         'POSIX shells keep their driver even when OSC 133 is present');
@@ -124,6 +135,22 @@ test('printed start marker ignores the echoed command line', () => {
     const echo = `me@box:~$ echo "${START}" && eval 'ls' ; echo "${END} $?"`;
     assert.equal(d.findPrintedStartMarker(echo, START), -1);
     assert.ok(d.findPrintedStartMarker(`${echo}\n${START}\nfile`, START) > 0);
+});
+
+test('PowerShell parse errors are recognized (nothing ran)', () => {
+    const ps51 = [
+        'At line:1 char:28',
+        '+ echo __MCP_START_1__& (call )& ver & call echo __MCP_END_1__ %^errorlevel%',
+        '+                            ~',
+        'The ampersand (&) character is not allowed.',
+        '    + CategoryInfo          : ParserError: (:) [], ParentContainsErrorRecordException',
+        '    + FullyQualifiedErrorId : AmpersandNotAllowed'
+    ].join('\n');
+    const ps7 = 'ParserError:\nLine |\n   1 |  echo x& (call )& ver\n     |        ~\n     | The ampersand (&) character is not allowed.';
+    assert.equal(d.isPowerShellParseError(ps51), true);
+    assert.equal(d.isPowerShellParseError(ps7), true);
+    assert.equal(d.isPowerShellParseError("'Write-Output' is not recognized as an internal or external command"), false);
+    assert.equal(d.isPowerShellParseError(''), false);
 });
 
 test('prompt return and pager detection', () => {

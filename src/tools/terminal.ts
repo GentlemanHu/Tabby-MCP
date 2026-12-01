@@ -15,7 +15,7 @@ import {
     WRAPPER_REJECT_IDLE_MS, buildBuiltinWrapper, buildPosixWrapper, buildTemplateLines, clampIdleMs,
     classifyPromptLine, compilePromptPattern, containsCommandFinishedMark, extractMarkedOutput, extractRawOutput,
     findEndMarker, findMatchingRule, findPrintedStartMarker, isPagerLine, isPosixMode, isPromptReturned,
-    isEchoLine, lastNonEmptyLine, lineEndingFor, normalizeTerminalText, parseSemanticCommand, resolveAutoMode,
+    isEchoLine, isPowerShellParseError, LearnedMode, lastNonEmptyLine, lineEndingFor, normalizeTerminalText, parseSemanticCommand, resolveAutoMode,
     splitLines, tailLines, trimTrailingEmptyLines, validateTemplate
 } from './execDrivers';
 
@@ -28,6 +28,9 @@ interface ExecPlan {
     promptRegex?: RegExp;
     template?: string;
     escape?: TemplateEscape;
+    /** Prompt line auto detection looked at (diagnostics) */
+    promptLine?: string;
+    auto: boolean;
 }
 
 /** Prompt-return context captured right before a command is sent */
@@ -74,8 +77,8 @@ export class TerminalToolCategory extends BaseToolCategory {
     // Shell type cache per session (avoids repeated detection)
     private shellTypeCache = new Map<string, 'bash' | 'zsh' | 'fish' | 'sh'>();
 
-    // Prompt lines that rejected the shell wrapper; such sessions use raw mode (Issue #18)
-    private learnedRawPrompts = new Map<string, string>();
+    // Modes learned from earlier commands at a given prompt (Issue #18)
+    private learnedModes = new Map<string, { prompt: string; mode: LearnedMode }>();
 
     // Sessions whose shell reported a command-finished semantic mark (OSC 133/633 D)
     private osc133Sessions = new Set<string>();
@@ -373,6 +376,9 @@ Session status fields:
 - isSessionClosed: true if the underlying shell/session has exited or closed
 - reconnectOffered: true if Tabby is offering "Press any key to reconnect"
 - canReconnect: true if the tab supports reconnect_session
+- terminalReady: false for a tab restored at startup that has not been shown yet; Tabby has not
+  started its shell/SSH connection. Show it once (select_tab), or let exec_command/send_input start it
+  when "Start restored tabs in the background" is enabled.
 
 For split panes:
 - isSplit: true if this session is inside a split tab
@@ -400,6 +406,7 @@ For split panes:
                         isSessionClosed,
                         reconnectOffered,
                         canReconnect,
+                        terminalReady: this.isTerminalReady(s),
                         keyboardInteractivePending: Boolean(keyboardInteractivePrompt),
                         keyboardInteractivePrompt: this.describeKeyboardInteractivePrompt(keyboardInteractivePrompt),
                         profile: tabAny.profile ? {
@@ -539,13 +546,25 @@ For long-running commands, increase timeout or use waitForOutput=false and poll 
                         }
                     }
 
+                    // A restored tab starts its terminal (and SSH connection) only once it has been shown
+                    const readiness = await this.ensureTerminalReady(session, !backgroundMode && autoFocus);
+                    if (!readiness.ready) {
+                        return { content: [{ type: 'text', text: JSON.stringify({ success: false, terminalNotReady: true, sessionId: session.sessionId, error: readiness.error, hint: readiness.hint }) }] };
+                    }
+
                     // Decide how to run the command in this session (Issue #18)
                     const planned = this.resolveExecPlan(session, params);
                     if ('error' in planned) {
                         return { content: [{ type: 'text', text: JSON.stringify({ success: false, error: planned.error }) }] };
                     }
-                    const plan = planned;
-                    const modeInfo = { mode: plan.mode, modeReason: plan.reason };
+                    let plan = planned;
+                    const modeInfoOf = (current: ExecPlan) => ({
+                        mode: current.mode,
+                        modeReason: current.reason,
+                        ...(current.promptLine !== undefined ? { promptLine: current.promptLine } : {}),
+                        ...(readiness.woke ? { terminalStarted: readiness.woke } : {})
+                    });
+                    const modeInfo = modeInfoOf(plan);
 
                     // For non-waiting mode, just send the command
                     if (!waitForOutput) {
@@ -564,90 +583,52 @@ For long-running commands, increase timeout or use waitForOutput=false and poll 
                         };
                     }
 
-                    // Generate unique markers
-                    const timestamp = Date.now();
-                    const startMarker = `__MCP_START_${timestamp}__`;
-                    const endMarker = `__MCP_END_${timestamp}__`;
-
                     // Track active command
                     let aborted = false;
+                    const timestamp = Date.now();
                     const activeCommand: ActiveCommand = {
                         tabId: session.tabIndex,
                         command,
                         timestamp,
-                        startMarker,
-                        endMarker,
+                        startMarker: `__MCP_START_${timestamp}__`,
+                        endMarker: `__MCP_END_${timestamp}__`,
                         abort: () => { aborted = true; }
                     };
                     this._activeCommands.set(session.sessionId, activeCommand);
                     this._activeCommandsSubject.next(new Map(this._activeCommands));
-
-                    // Prompt context for completion detection and wrapper-rejection fallback
-                    const before = this.getTerminalPlainText(session);
-                    const prompt: PromptContext = {
-                        before,
-                        learnedPrompt: lastNonEmptyLine(before),
-                        idleMs: plan.idleMs,
-                        promptRegex: plan.promptRegex
-                    };
                     stopSemanticWatch = this.watchSemanticMarks(session);
 
-                    let result: CommandResult;
-                    if (isPosixMode(plan.mode)) {
-                        // Setup Stream Capture if enabled
-                        const useStreamCapture = this.config.store.mcp?.useStreamCapture ?? false;
-                        let outputStream$: ReplaySubject<string> | undefined;
-                        let rawSubscription: Subscription | undefined;
+                    const startedAt = Date.now();
+                    let run = await this.runPlannedCommand(session, command, plan, activeCommand, timeout, () => aborted);
+                    let result = run.result;
 
-                        if (useStreamCapture) {
-                            const sessionAny = session.tab.session as any;
-                            if (sessionAny?.output$) {
-                                outputStream$ = new ReplaySubject<string>();
-                                rawSubscription = sessionAny.output$.subscribe(outputStream$);
-                                this.logger.debug(`[Exec] Stream capture enabled for session ${session.sessionId}`);
-                            } else {
-                                this.logger.warn(`[Exec] Stream capture requested but output$ unavailable. Fallback to buffer.`);
-                            }
+                    // PowerShell rejected the cmd.exe wrapper while parsing, so nothing ran: retry once as PowerShell
+                    if (result.wrapperRejected && plan.mode === 'cmd' && plan.auto && !aborted &&
+                        isPowerShellParseError(result.output || '') && run.prompt.learnedPrompt) {
+                        this.learnedModes.set(session.sessionId, { prompt: run.prompt.learnedPrompt, mode: 'powershell' });
+                        plan = {
+                            ...plan,
+                            mode: 'powershell',
+                            reason: `${plan.reason}; PowerShell rejected the cmd.exe wrapper before running anything, retried as powershell`
+                        };
+                        this.logger.warn(`[Exec] cmd.exe wrapper rejected by PowerShell in session ${session.sessionId}; retrying as powershell`);
+                        const retryStamp = Date.now();
+                        activeCommand.startMarker = `__MCP_START_${retryStamp}__`;
+                        activeCommand.endMarker = `__MCP_END_${retryStamp}__`;
+                        const remaining = Math.max(5000, timeout - (Date.now() - startedAt));
+                        run = await this.runPlannedCommand(session, command, plan, activeCommand, remaining, () => aborted);
+                        result = { ...run.result, retried: true };
+                        if (result.wrapperRejected) {
+                            // Not PowerShell either: never send the PowerShell wrapper to this prompt again
+                            this.learnedModes.set(session.sessionId, { prompt: run.prompt.learnedPrompt, mode: 'raw' });
                         }
-
-                        // Send command with markers - use shell-aware wrapper
-                        const wrappedCommand = this.getWrappedCommand(command, startMarker, endMarker, plan.mode);
-                        session.tab.sendInput(wrappedCommand + plan.lineEnding);
-
-                        this.logger.info(`Executing command: ${command} in session ${session.sessionId} (shell: ${plan.mode}, stream: ${!!outputStream$})`);
-
-                        // Wait for output
-                        if (outputStream$) {
-                            result = await this.waitForCommandOutputViaStream(outputStream$, startMarker, endMarker, timeout, () => aborted, session, prompt);
-                        } else {
-                            result = await this.waitForCommandOutputViaBuffer(session, startMarker, endMarker, timeout, () => aborted, prompt);
-                        }
-
-                        // Clean up stream resources
-                        if (rawSubscription) {
-                            rawSubscription.unsubscribe();
-                        }
-                    } else if (plan.mode === 'powershell' || plan.mode === 'cmd' || plan.mode === 'template') {
-                        const lines = plan.mode === 'template'
-                            ? buildTemplateLines(plan.template || '', command, startMarker, endMarker, plan.escape)
-                            : [buildBuiltinWrapper(command, startMarker, endMarker, plan.mode)];
-                        session.tab.sendInput(lines.map(line => line + plan.lineEnding).join(''));
-                        this.logger.info(`Executing command: ${command} in session ${session.sessionId} (mode: ${plan.mode})`);
-                        result = await this.waitForMarkedOutput(session, startMarker, endMarker, plan.mode === 'template', timeout, () => aborted, prompt);
-                    } else if (plan.mode === 'osc133') {
-                        result = await this.runWithSemanticMarks(session, command, plan.lineEnding, timeout, () => aborted, prompt);
-                    } else {
-                        session.tab.sendInput(command + plan.lineEnding);
-                        this.logger.info(`Executing command: ${command} in session ${session.sessionId} (mode: raw)`);
-                        result = await this.waitForPromptReturn(session, command, timeout, () => aborted, prompt);
-                    }
-
-                    // Learn from the outcome for future auto detection
-                    if (result.wrapperRejected && prompt.learnedPrompt) {
-                        this.learnedRawPrompts.set(session.sessionId, prompt.learnedPrompt);
+                    } else if (result.wrapperRejected && run.prompt.learnedPrompt) {
+                        // Learn from the outcome for future auto detection
+                        this.learnedModes.set(session.sessionId, { prompt: run.prompt.learnedPrompt, mode: 'raw' });
                         this.logger.warn(`[Exec] Wrapper rejected in session ${session.sessionId}; future commands at this prompt use raw mode`);
-                    } else if (typeof result.exitCode === 'number' && result.exitCode !== -1 && plan.mode !== 'raw') {
-                        this.learnedRawPrompts.delete(session.sessionId);
+                    } else if (typeof result.exitCode === 'number' && result.exitCode !== -1 && plan.mode !== 'raw' && !plan.auto) {
+                        // An explicit mode worked here: forget a stale learned mode
+                        this.learnedModes.delete(session.sessionId);
                     }
 
                     // Clean up active command
@@ -655,7 +636,7 @@ For long-running commands, increase timeout or use waitForOutput=false and poll 
                     this._activeCommandsSubject.next(new Map(this._activeCommands));
 
                     // Add sessionId to result for reference
-                    return { content: [{ type: 'text', text: JSON.stringify({ ...result, sessionId: session.sessionId, ...modeInfo }) }] };
+                    return { content: [{ type: 'text', text: JSON.stringify({ ...result, sessionId: session.sessionId, ...modeInfoOf(plan) }) }] };
                 } catch (error: any) {
                     this._activeCommands.delete(session.sessionId);
                     this._activeCommandsSubject.next(new Map(this._activeCommands));
@@ -701,6 +682,7 @@ For long-running commands, increase timeout or use waitForOutput=false and poll 
         let mode: ExecMode;
         let reason: string;
         let template: string | undefined;
+        let promptLine: string | undefined;
 
         const explicit = params.shell && params.shell !== 'auto' ? params.shell : undefined;
         const fromRule = !explicit && rule && rule.mode !== 'auto' ? rule.mode : undefined;
@@ -722,11 +704,12 @@ For long-running commands, increase timeout or use waitForOutput=false and poll 
         } else {
             const tail = this.getTerminalPlainText(session, 15);
             const options = profile.options || {};
+            promptLine = lastNonEmptyLine(tail).slice(-160);
             const auto = resolveAutoMode({
                 promptLine: lastNonEmptyLine(tail),
                 recentText: tail,
                 shellPath: `${options.command || ''} ${options.shell || ''}`,
-                learnedRawPrompt: this.learnedRawPrompts.get(session.sessionId),
+                learned: this.learnedModes.get(session.sessionId),
                 osc133Seen: this.osc133Sessions.has(session.sessionId)
             });
             if (auto.mode) {
@@ -753,8 +736,222 @@ For long-running commands, increase timeout or use waitForOutput=false and poll 
             idleMs,
             promptRegex: compiled.regex,
             template,
-            escape: rule?.escape
+            escape: rule?.escape,
+            promptLine,
+            auto: !explicit && !fromRule
         };
+    }
+
+    /** Send one command with the planned driver and wait for its result */
+    private async runPlannedCommand(
+        session: TerminalSessionWithTab,
+        command: string,
+        plan: ExecPlan,
+        activeCommand: ActiveCommand,
+        timeout: number,
+        isAborted: () => boolean
+    ): Promise<{ result: CommandResult; prompt: PromptContext }> {
+        const { startMarker, endMarker } = activeCommand;
+
+        // Prompt context for completion detection and wrapper-rejection fallback
+        const before = this.getTerminalPlainText(session);
+        const prompt: PromptContext = {
+            before,
+            learnedPrompt: lastNonEmptyLine(before),
+            idleMs: plan.idleMs,
+            promptRegex: plan.promptRegex
+        };
+
+        let result: CommandResult;
+        if (isPosixMode(plan.mode)) {
+            // Setup Stream Capture if enabled
+            const useStreamCapture = this.config.store.mcp?.useStreamCapture ?? false;
+            let outputStream$: ReplaySubject<string> | undefined;
+            let rawSubscription: Subscription | undefined;
+
+            if (useStreamCapture) {
+                const sessionAny = session.tab.session as any;
+                if (sessionAny?.output$) {
+                    outputStream$ = new ReplaySubject<string>();
+                    rawSubscription = sessionAny.output$.subscribe(outputStream$);
+                    this.logger.debug(`[Exec] Stream capture enabled for session ${session.sessionId}`);
+                } else {
+                    this.logger.warn(`[Exec] Stream capture requested but output$ unavailable. Fallback to buffer.`);
+                }
+            }
+
+            // Send command with markers - use shell-aware wrapper
+            const wrappedCommand = this.getWrappedCommand(command, startMarker, endMarker, plan.mode);
+            session.tab.sendInput(wrappedCommand + plan.lineEnding);
+
+            this.logger.info(`Executing command: ${command} in session ${session.sessionId} (shell: ${plan.mode}, stream: ${!!outputStream$})`);
+
+            // Wait for output
+            if (outputStream$) {
+                result = await this.waitForCommandOutputViaStream(outputStream$, startMarker, endMarker, timeout, isAborted, session, prompt);
+            } else {
+                result = await this.waitForCommandOutputViaBuffer(session, startMarker, endMarker, timeout, isAborted, prompt);
+            }
+
+            // Clean up stream resources
+            if (rawSubscription) {
+                rawSubscription.unsubscribe();
+            }
+        } else if (plan.mode === 'powershell' || plan.mode === 'cmd' || plan.mode === 'template') {
+            const lines = plan.mode === 'template'
+                ? buildTemplateLines(plan.template || '', command, startMarker, endMarker, plan.escape)
+                : [buildBuiltinWrapper(command, startMarker, endMarker, plan.mode)];
+            session.tab.sendInput(lines.map(line => line + plan.lineEnding).join(''));
+            this.logger.info(`Executing command: ${command} in session ${session.sessionId} (mode: ${plan.mode})`);
+            result = await this.waitForMarkedOutput(session, startMarker, endMarker, plan.mode === 'template', timeout, isAborted, prompt);
+        } else if (plan.mode === 'osc133') {
+            result = await this.runWithSemanticMarks(session, command, plan.lineEnding, timeout, isAborted, prompt);
+        } else {
+            session.tab.sendInput(command + plan.lineEnding);
+            this.logger.info(`Executing command: ${command} in session ${session.sessionId} (mode: raw)`);
+            result = await this.waitForPromptReturn(session, command, timeout, isAborted, prompt);
+        }
+        return { result, prompt };
+    }
+
+    // ============== Restored tabs (Issue #18) ==============
+
+    /**
+     * Tabby attaches a terminal and starts its session (SSH connection, local shell) only when the
+     * tab is first shown. Tabs restored at startup stay unstarted until then.
+     */
+    private isTerminalReady(session: TerminalSessionWithTab): boolean {
+        return (session.tab as any).frontendIsReady !== false;
+    }
+
+    private async waitUntil(condition: () => boolean, timeoutMs: number, intervalMs = 100): Promise<boolean> {
+        const start = Date.now();
+        while (Date.now() - start < timeoutMs) {
+            if (condition()) {
+                return true;
+            }
+            await new Promise(resolve => setTimeout(resolve, intervalMs));
+        }
+        return condition();
+    }
+
+    /**
+     * Make sure the terminal of this tab has started.
+     * - `focused`: exec_command already selected the tab, so only wait.
+     * - Otherwise start it in the background when Settings → MCP → Background Execution allows it.
+     */
+    private async ensureTerminalReady(
+        session: TerminalSessionWithTab,
+        focused: boolean
+    ): Promise<{ ready: boolean; woke?: 'focus' | 'background' | 'switch'; error?: string; hint?: string }> {
+        if (this.isTerminalReady(session)) {
+            return { ready: true };
+        }
+
+        let woke: 'focus' | 'background' | 'switch' | undefined;
+        if (focused && await this.waitUntil(() => this.isTerminalReady(session), 5000)) {
+            woke = 'focus';
+        }
+        if (!woke && this.config.store.mcp?.backgroundExecution?.wakeRestoredTabs === true) {
+            woke = await this.wakeTerminal(session);
+        }
+        if (!woke) {
+            return {
+                ready: false,
+                error: 'This restored tab has not started yet. Tabby starts a restored tab (and its SSH connection) only after it has been shown once.',
+                hint: 'Show the tab once (select_tab or focus_pane), or enable "Start restored tabs in the background" in Settings → MCP → Background Execution.'
+            };
+        }
+        this.logger.info(`[Exec] Started restored tab ${session.sessionId} (${woke})`);
+
+        const tabAny = session.tab as any;
+        const started = await this.waitUntil(() =>
+            tabAny.session?.open === true || !!this.getKeyboardInteractivePrompt(session) || tabAny.reconnectOffered === true, 20000, 200);
+        if (this.getKeyboardInteractivePrompt(session)) {
+            return {
+                ready: false,
+                woke,
+                error: 'The tab started and SSH authentication is waiting for input.',
+                hint: 'Answer it with submit_keyboard_interactive_response, then retry.'
+            };
+        }
+        if (!started || tabAny.session?.open !== true) {
+            return {
+                ready: false,
+                woke,
+                error: 'The tab started but its session did not open within 20 seconds (it may be asking for a password or failed to connect).',
+                hint: 'Check the tab with get_terminal_buffer; use reconnect_session if it offers to reconnect.'
+            };
+        }
+
+        // Let the shell draw its prompt before the command is typed
+        let last = '';
+        let stableSince = Date.now();
+        await this.waitUntil(() => {
+            const tail = this.getTerminalPlainText(session, 5);
+            if (tail !== last) {
+                last = tail;
+                stableSince = Date.now();
+            }
+            return tail.trim().length > 0 && Date.now() - stableSince >= 800;
+        }, 8000, 150);
+        return { ready: true, woke };
+    }
+
+    /**
+     * Start a restored tab without showing it. Inactive tabs are laid out off-screen at full size,
+     * so a focus event lets Tabby attach the terminal there; keyboard focus is handed straight back.
+     * Falls back to showing the tab briefly and returning to the previous one.
+     */
+    private async wakeTerminal(session: TerminalSessionWithTab): Promise<'background' | 'switch' | undefined> {
+        const tabAny = session.tab as any;
+        const previous = (typeof document !== 'undefined' ? document.activeElement : null) as HTMLElement | null;
+        const content: HTMLElement | undefined = tabAny.content?.nativeElement;
+        const keepUserFocus = () => {
+            try {
+                const active = document.activeElement;
+                if (previous && active && active !== previous && content?.contains(active) && document.contains(previous)) {
+                    previous.focus();
+                }
+            } catch {
+                // Nothing to restore
+            }
+        };
+
+        if (typeof tabAny.emitFocused === 'function') {
+            tabAny.emitFocused();
+            const ready = await this.waitUntil(() => {
+                keepUserFocus();
+                return this.isTerminalReady(session);
+            }, 3000, 50);
+            tabAny.emitBlurred?.();
+            // xterm can take keyboard focus a moment after attaching
+            for (let i = 0; i < 6; i++) {
+                await new Promise(resolve => setTimeout(resolve, 100));
+                keepUserFocus();
+            }
+            if (ready) {
+                return 'background';
+            }
+        }
+
+        const previousTab = this.app.activeTab;
+        this.app.selectTab(session.tabParent);
+        if (session.isSplit && session.tabParent instanceof SplitTabComponent) {
+            (session.tabParent as SplitTabComponent).focus(session.tab);
+        }
+        const ready = await this.waitUntil(() => this.isTerminalReady(session), 5000);
+        if (previousTab && previousTab !== session.tabParent) {
+            this.app.selectTab(previousTab);
+        }
+        try {
+            if (previous && document.contains(previous)) {
+                previous.focus();
+            }
+        } catch {
+            // Nothing to restore
+        }
+        return ready ? 'switch' : undefined;
     }
 
     /**
@@ -861,6 +1058,14 @@ Special keys: \\x03 (Ctrl+C), \\x04 (Ctrl+D), \\x1b (Escape), \\r (Enter)`,
                     } catch (e: any) {
                         this.logger.warn(`[send_input] Auto-reconnect failed: ${e.message || e}`);
                     }
+                }
+
+                // A restored tab that was never shown has no running session to receive the input
+                const readiness = await this.ensureTerminalReady(session, false);
+                if (!readiness.ready) {
+                    return {
+                        content: [{ type: 'text', text: JSON.stringify({ success: false, terminalNotReady: true, sessionId: session.sessionId, error: readiness.error, hint: readiness.hint }) }]
+                    };
                 }
 
                 try {
@@ -1419,6 +1624,20 @@ Session targeting: sessionId (recommended) > tabIndex > title > profileName`,
                 } catch (error: any) {
                     return {
                         content: [{ type: 'text', text: JSON.stringify({ success: false, error: error.message }) }]
+                    };
+                }
+
+                if (!this.isTerminalReady(session)) {
+                    return {
+                        content: [{
+                            type: 'text', text: JSON.stringify({
+                                success: false,
+                                terminalNotReady: true,
+                                sessionId: session.sessionId,
+                                error: 'This restored tab has not been shown yet, so Tabby has not started its terminal and there is no output to read.',
+                                hint: 'Show the tab once (select_tab or focus_pane). exec_command and send_input can start it in the background when "Start restored tabs in the background" is enabled.'
+                            })
+                        }]
                     };
                 }
 

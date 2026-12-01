@@ -48,6 +48,8 @@
     "mcp.backgroundExecution.desc": "控制 MCP 操作是否在后台运行而不切换焦点",
     "mcp.backgroundExecution.enable": "启用后台执行模式",
     "mcp.backgroundExecution.enable.desc": "启用后，AI 命令执行时不会切换到目标终端。你可以继续在其他标签页工作，同时 AI 在后台执行命令。",
+    "mcp.backgroundExecution.wakeRestored": "在后台启动恢复的标签页",
+    "mcp.backgroundExecution.wakeRestored.desc": "Tabby 启动时恢复的标签页（包括 SSH 连接）要等你第一次打开时才会启动。开启后，exec_command 和 send_input 会在不切换标签页的情况下启动它；若失败，会短暂切到该标签页再切回原标签页。",
     "mcp.backgroundExecution.warning.title": "后台执行风险：",
     "mcp.backgroundExecution.warning.visibility": "可见性受限：你无法实时看到命令执行过程",
     "mcp.backgroundExecution.warning.conflicts": "输入冲突：如果你在目标终端输入时 AI 也在执行命令，输入会混乱导致错误",

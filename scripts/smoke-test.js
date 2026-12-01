@@ -131,11 +131,29 @@ function testShellAwareExecution() {
     const exec = terminal.slice(terminal.indexOf("name: 'exec_command'"), terminal.indexOf('private resolveExecPlan('));
     assert.match(exec, /this\.resolveExecPlan\(session, params\)/, 'exec_command must resolve a per-session execution plan');
     assert.match(exec, /shell: z\.enum\(SHELL_OVERRIDES/, 'exec_command must accept a shell override');
-    assert.match(exec, /isPosixMode\(plan\.mode\)[\s\S]*getWrappedCommand\(command, startMarker, endMarker, plan\.mode\)/,
+    const runner = terminal.slice(terminal.indexOf('private async runPlannedCommand('), terminal.indexOf('private isTerminalReady('));
+    assert.match(runner, /isPosixMode\(plan\.mode\)[\s\S]*getWrappedCommand\(command, startMarker, endMarker, plan\.mode\)/,
         'POSIX shells must keep the existing wrapper');
     const probe = terminal.slice(terminal.indexOf('private async detectActiveShellEnvironment'), terminal.indexOf('private createGetTerminalBufferTool'));
     assert.match(probe, /!isPosixMode\(plan\.mode\)/, 'Active environment probes must not be typed into non-POSIX shells');
     assert.match(read('src/services/mcpConfigProvider.ts'), /execRules: \[\]/, 'Execution rules must default to auto detection only');
+    assert.match(exec, /isPowerShellParseError\(result\.output \|\| ''\)/, 'cmd.exe wrapper may only be retried after a PowerShell parse error');
+    assert.match(exec, /plan\.mode === 'cmd' && plan\.auto/, 'Only auto-detected cmd.exe plans are retried');
+}
+
+function testRestoredTabsAndQuickConnect() {
+    const terminal = read('src/tools/terminal.ts');
+    const exec = terminal.slice(terminal.indexOf("name: 'exec_command'"), terminal.indexOf('private resolveExecPlan('));
+    assert.match(exec, /ensureTerminalReady\(session, !backgroundMode && autoFocus\)/, 'exec_command must start or report restored tabs');
+    const sendInput = terminal.slice(terminal.indexOf("name: 'send_input'"), terminal.indexOf("name: 'submit_keyboard_interactive_response'"));
+    assert.match(sendInput, /ensureTerminalReady\(session, false\)/, 'send_input must not type into an unstarted tab');
+    const buffer = terminal.slice(terminal.indexOf("name: 'get_terminal_buffer'"), terminal.indexOf('private createAbortCommandTool'));
+    assert.match(buffer, /terminalNotReady: true/, 'get_terminal_buffer must report unstarted tabs instead of empty output');
+    assert.equal(/ensureTerminalReady/.test(buffer), false, 'Reading a buffer must never start a session');
+    assert.match(read('src/services/mcpConfigProvider.ts'), /wakeRestoredTabs: false/, 'Background start of restored tabs must be opt-in');
+    const tabs = read('src/tools/tabManagement.ts');
+    assert.match(tabs, /supportsQuickConnect === undefined && typeof provider\.quickConnect === 'function'/,
+        'quick_connect must find providers on Tabby versions without supportsQuickConnect');
 }
 
 function testTranslations() {
@@ -189,6 +207,7 @@ const tests = [
     ['approval and cancellation guards', testApprovalAndCancellationGuards],
     ['authentication and dialog dismissal', testAuthenticationAndDialogDismissal],
     ['shell-aware execution', testShellAwareExecution],
+    ['restored tabs and quick connect', testRestoredTabsAndQuickConnect],
     ['translation parity', testTranslations],
     ['pinned MCP SDK', testPinnedSdkAndLockfile],
     ['stdio bridge syntax', testBridgeSyntax]

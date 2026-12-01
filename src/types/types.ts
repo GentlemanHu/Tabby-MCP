@@ -45,6 +45,8 @@ export interface CommandResult {
     wrapperRejected?: boolean;
     /** Raw mode stopped at a pager prompt such as --More-- */
     pagerDetected?: boolean;
+    /** cmd.exe wrapper was rejected by the PowerShell parser and the command was re-sent as PowerShell */
+    retried?: boolean;
     hint?: string;
 }
 
@@ -94,6 +96,8 @@ export interface McpConfig {
     };
     backgroundExecution: {
         enabled: boolean;
+        /** Start tabs restored at startup without switching to them (Issue #18) */
+        wakeRestoredTabs?: boolean;
     };
     directToolApi: {
         enabled: boolean;

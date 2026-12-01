@@ -252,6 +252,17 @@ import {
           {{ t('mcp.backgroundExecution.enable.desc') }}
         </small>
       </div>
+      <div class="form-group">
+        <div class="checkbox">
+          <label>
+            <input type="checkbox" [(ngModel)]="config.store.mcp.backgroundExecution.wakeRestoredTabs" (change)="saveConfig()">
+            {{ t('mcp.backgroundExecution.wakeRestored') }}
+          </label>
+        </div>
+        <small class="form-text text-muted">
+          {{ t('mcp.backgroundExecution.wakeRestored.desc') }}
+        </small>
+      </div>
       <div class="alert alert-warning" *ngIf="config.store.mcp.backgroundExecution.enabled">
         <strong>⚠️ {{ t('mcp.backgroundExecution.warning.title') }}</strong>
         <ul class="mb-0">
@@ -954,8 +965,12 @@ export class McpSettingsTabComponent implements OnInit, OnDestroy {
     // Ensure backgroundExecution config exists
     if (!this.config.store.mcp.backgroundExecution) {
       this.config.store.mcp.backgroundExecution = {
-        enabled: false  // Default: disabled for safety
+        enabled: false,  // Default: disabled for safety
+        wakeRestoredTabs: false
       };
+    }
+    if (this.config.store.mcp.backgroundExecution.wakeRestoredTabs === undefined) {
+      this.config.store.mcp.backgroundExecution.wakeRestoredTabs = false;
     }
     // Ensure sftp config exists
     if (!this.config.store.mcp.sftp) {

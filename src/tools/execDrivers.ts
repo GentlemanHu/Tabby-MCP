@@ -119,7 +119,9 @@ export function compilePromptPattern(pattern: string | undefined): { regex?: Reg
 
 // ============== Detection ==============
 
-const POWERSHELL_PROMPT = /(?:^|\]: )PS [^\n]*>\s*$/;
+// `PS ` may follow other text on the row (nested SSH redraws), but must be followed by a location:
+// C:\, HKLM:\, \\server, /home, ~ or Provider::path. `C:\Program Files\PS tools>` stays cmd.
+const POWERSHELL_PROMPT = /(?:^|\s|\]: )PS (?:[A-Za-z][\w.]*:\\|\\\\|\/|~|[A-Za-z][\w.\\]*::)[^\n]*>\s*$/;
 const CMD_PROMPT = /(?:^|\s)(?:[A-Za-z]:\\|\\\\[^\\\s]+\\)[^\n<>|"]*>\s*$/;
 const ROUTEROS_PROMPT = /^\[[^\]\s]+@[^\]]+\]\s*(?:\/[^>]*)?>\s*$/;
 const POSIX_PROMPT = /[$#%❯➜]\s*$/;
@@ -128,7 +130,7 @@ const PAGER_PROMPT = /--\s?More\s?--|<--- More --->|\(more\)|Press any key to co
 
 /** Classify a single prompt line (ANSI already stripped) */
 export function classifyPromptLine(line: string): PromptKind {
-    const text = (line || '').trimEnd();
+    const text = (line || '').trim();
     if (!text) {
         return 'unknown';
     }
@@ -205,6 +207,14 @@ export function tailLines(text: string, count: number): string {
     return trimTrailingEmptyLines(splitLines(text)).slice(-count).join('\n');
 }
 
+/**
+ * PowerShell refused to parse the line (e.g. the cmd.exe wrapper's `&`). PowerShell parses the whole
+ * input line before running any of it, so nothing ran. The ids below are not localized.
+ */
+export function isPowerShellParseError(text: string): boolean {
+    return /\bParserError\b|AmpersandNotAllowed|ParseException/.test(text || '');
+}
+
 export function isPagerLine(line: string): boolean {
     return PAGER_PROMPT.test(line || '');
 }
@@ -235,11 +245,14 @@ export function isPromptReturned(
     return idleForMs >= idleMs * 2 && GENERIC_PROMPT.test(text);
 }
 
+export type LearnedMode = 'raw' | 'powershell';
+
 export interface AutoModeInput {
     promptLine: string;
     recentText: string;
     shellPath: string;
-    learnedRawPrompt?: string;
+    /** A prompt whose correct mode was learned from an earlier command in this session */
+    learned?: { prompt: string; mode: LearnedMode };
     osc133Seen: boolean;
 }
 
@@ -258,9 +271,11 @@ export function resolveAutoMode(input: AutoModeInput): AutoModeResult {
     let candidate: 'powershell' | 'cmd' | 'raw' | null = null;
     let reason = '';
 
-    if (input.learnedRawPrompt && samePromptShape(prompt, input.learnedRawPrompt)) {
-        candidate = 'raw';
-        reason = 'learned: this prompt previously rejected the shell wrapper';
+    if (input.learned && samePromptShape(prompt, input.learned.prompt)) {
+        candidate = input.learned.mode;
+        reason = input.learned.mode === 'raw'
+            ? 'learned: this prompt previously rejected the shell wrapper'
+            : 'learned: PowerShell rejected the cmd.exe wrapper at this prompt';
     } else {
         const kind = classifyPromptLine(prompt);
         if (kind === 'powershell' || kind === 'cmd') {

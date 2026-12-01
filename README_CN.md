@@ -291,6 +291,7 @@ npm run build
 | SFTP 操作确认 | 将确认对话框应用于敏感 SFTP 操作（`send_input` 始终遵循命令确认设置） | true |
 | 会话跟踪 | 使用稳定 UUID | true |
 | 后台执行 | 无需聚焦执行 | false |
+| 在后台启动恢复的标签页 | 允许 `exec_command` / `send_input` 在不切换标签页的情况下启动启动时恢复的标签页 | false |
 | SFTP 启用 | 启用 SFTP 工具 | true |
 | 环境探测 | 暴露 `get_session_environment` | false |
 | 命令执行 | 按标签页/配置设置 `exec_command` 规则：模式、包装模板、提示符正则、回车键、静默时长 | 无（自动） |
@@ -319,7 +320,9 @@ npm run build
 - 可在单次调用中用 `shell`、`promptPattern`、`idleMs`、`lineEnding` 覆盖，或在 **设置 → MCP → 命令执行** 中按标签页/配置设置规则。
 - 开启流式捕获时，只有 POSIX 驱动读取数据流，其他模式读取屏幕内容。
 
-> ⚠️ PowerShell、cmd.exe、OSC 133 和 RouterOS 支持首次发布于 1.9.0-rc.1，尚未在真实 Windows 或 RouterOS 系统上验证（[Issue #18](https://github.com/GentlemanHu/Tabby-MCP/issues/18)）。
+- 自动识别为 cmd.exe、但 PowerShell 在解析阶段就拒绝了这一行时，命令并没有执行，因此会改用 PowerShell 重新发送（`retried: true`），并记住该提示符。自动识别的结果会附带所依据的 `promptLine`。
+
+> ⚠️ 预发布版本。已由用户实测（[Issue #18](https://github.com/GentlemanHu/Tabby-MCP/issues/18)）：通过 Tabby SSH 配置连接的 CMD 和 PowerShell 5.1，以及原样模式下的 RouterOS 7.25.1。OSC 133 和模板尚未在真实系统上测试。
 
 ---
 
@@ -334,6 +337,8 @@ npm run build
 > - 如果你在目标终端输入时 AI 也在执行命令，输入会混乱
 > - 对于分割窗格，命令发送到 `sessionId` 指定的窗格，而非聚焦的窗格
 > - 危险命令可能在你不知情的情况下执行
+
+> **恢复的标签页：** Tabby 启动时恢复的标签页（包括其 SSH 连接）要等第一次显示时才会启动。在此之前 `get_session_list` 报告 `terminalReady: false`，`get_terminal_buffer` 返回 `terminalNotReady`；`exec_command` / `send_input` 也返回 `terminalNotReady`，除非它们本来就会切到该标签页（关闭后台执行且开启自动聚焦），或已开启 **在后台启动恢复的标签页**。该选项会在原位启动标签页、不显示它，并把键盘焦点还给原处；若不成功，会短暂切到该标签页再切回。
 
 > ✅ **建议：** 保持结对编程模式、确认对话框和文件操作确认开启。服务器默认监听 `127.0.0.1`，可在设置中修改；直连 `/api/tool/:name` 兼容 API 默认关闭。
 
@@ -382,6 +387,14 @@ npm run build
 ---
 
 ## 📝 更新日志
+
+### v1.9.0-rc.2 (2026-12-01) — 预发布
+
+> ⚠️ **预发布版本，仅发布在 GitHub，未发布至 npm。**
+
+- 同一行中 `PS ` 前面还有其他内容时（在本地 shell 里再 ssh 过去会出现），也能识别为 PowerShell。cmd.exe 包装在解析阶段就被 PowerShell 拒绝时，改用 PowerShell 重新发送，并记住该提示符（[Issue #18](https://github.com/GentlemanHu/Tabby-MCP/issues/18)）。
+- 尚未显示过的恢复标签页会被明确报告（`terminalReady`、`terminalNotReady`），不再返回空内容或超时。新增选项 **在后台启动恢复的标签页**（[Issue #18](https://github.com/GentlemanHu/Tabby-MCP/issues/18)）。
+- `quick_connect` 在新版 Tabby 上能找到串口等快速连接方式（新版不再设置 `supportsQuickConnect`）。
 
 ### v1.9.0-rc.1 (2026-11-25) — 预发布
 
