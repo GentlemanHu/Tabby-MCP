@@ -2,6 +2,13 @@
 
 All notable changes to Tabby-MCP will be documented in this file.
 
+## [Unreleased]
+
+### ✨ Added
+- **Auto-interrupt when `exec_command` stops waiting**: when the timeout elapses in a shell-like session (bash/zsh/sh/fish, PowerShell, cmd, templates, OSC 133), Ctrl+C is sent so the terminal is not left blocked and the next command does not queue behind a runaway process. Results report `timedOut` and `abortedOnTimeout`; a best-effort prompt drain follows. Raw mode (routers, switches, device CLIs) is never interrupted.
+- **MCP client cancellation**: when the client cancels the request (`notifications/cancelled`), the wait stops immediately and the same Ctrl+C behavior frees the session.
+- New **Abort on exec timeout** setting (Settings → MCP → Command execution, default on) and per-call `onTimeout: "abort" | "leave"` override.
+
 ## [1.9.0-rc.2] - 2026-12-01
 
 > ⚠️ **Prerelease.** Published to GitHub only, not to npm. User testing of rc.1 ([Issue #18](https://github.com/GentlemanHu/Tabby-MCP/issues/18)): CMD and PowerShell 5.1 over Tabby SSH profiles and RouterOS 7.25.1 work; the fixes below address the problems found.

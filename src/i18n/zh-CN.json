@@ -182,6 +182,8 @@
     "mcp.exec.lineEnding.auto": "回车：自动",
     "mcp.exec.promptPattern": "提示符正则（可选）",
     "mcp.exec.idleMs": "静默毫秒",
+    "mcp.exec.autoAbortOnTimeout": "命令超时时发送 Ctrl+C",
+    "mcp.exec.autoAbortOnTimeout.desc": "exec_command 超时时，在类 shell 会话（bash/zsh/sh/fish、PowerShell、cmd、模板、OSC 133）中发送 Ctrl+C，避免终端被占用。原样模式不会被打断。调用时可用 onTimeout: \"leave\" 覆盖。MCP 客户端取消请求时同样适用。",
     "mcp.exec.add": "添加规则",
     "mcp.exec.remove": "删除"
 }

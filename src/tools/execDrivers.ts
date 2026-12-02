@@ -456,6 +456,28 @@ export function isPosixMode(mode: ExecMode): mode is PosixShell {
     return mode === 'bash' || mode === 'zsh' || mode === 'fish' || mode === 'sh';
 }
 
+export type TimeoutAction = 'abort' | 'leave';
+
+/**
+ * Ctrl+C frees the prompt in shell-like modes. raw mode (routers, switches, device CLIs)
+ * is never interrupted because the character has no reliable meaning there.
+ */
+export function supportsInterrupt(mode: ExecMode): boolean {
+    return isPosixMode(mode) || mode === 'powershell' || mode === 'cmd'
+        || mode === 'template' || mode === 'osc133';
+}
+
+/** Per-call override wins; otherwise the global setting decides (default: abort). */
+export function resolveTimeoutAction(
+    override: TimeoutAction | undefined,
+    enabled: boolean
+): TimeoutAction {
+    if (override === 'abort' || override === 'leave') {
+        return override;
+    }
+    return enabled ? 'abort' : 'leave';
+}
+
 // ============== Marker parsing ==============
 
 export interface EndMatch {

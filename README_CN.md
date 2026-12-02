@@ -295,6 +295,7 @@ npm run build
 | SFTP 启用 | 启用 SFTP 工具 | true |
 | 环境探测 | 暴露 `get_session_environment` | false |
 | 命令执行 | 按标签页/配置设置 `exec_command` 规则：模式、包装模板、提示符正则、回车键、静默时长 | 无（自动） |
+| 超时自动中止 | `exec_command` 超时时向类 shell 会话发送 Ctrl+C（原样模式除外）；MCP 客户端取消请求时同样适用 | true |
 | 直连工具 API | 启用兼容端点 `/api/tool/:name`（仅支持手动配置） | false |
 
 点击「批准」或「拒绝」即可处理确认请求。点击遮罩或按 Escape 后，对话框会继续等待选择，两分钟后自动拒绝。
@@ -317,7 +318,9 @@ npm run build
 - **自动模式**下，只有提示符或配置明确显示为 PowerShell、cmd.exe 或 RouterOS 时才会离开 POSIX 驱动；会输出 OSC 133 的非 POSIX shell 使用该标记。
 - 如果 shell 没有打印包装命令的开始标记、提示符却已返回，调用会返回 `wrapperRejected: true`，不再等到超时；之后该提示符下的命令自动改用原样模式。
 - 原样模式遇到 `--More--` 等分页提示会停下并返回 `pagerDetected: true`。提示符特殊时传 `promptPattern`，输出中途会停顿时调大 `idleMs`。
-- 可在单次调用中用 `shell`、`promptPattern`、`idleMs`、`lineEnding` 覆盖，或在 **设置 → MCP → 命令执行** 中按标签页/配置设置规则。
+- 超时时，在类 shell 模式（bash/zsh/sh/fish、PowerShell、cmd、模板、OSC 133）中发送 Ctrl+C，避免终端被占用；结果会带上 `timedOut` 和 `abortedOnTimeout`。原样模式不会被打断。传 `onTimeout: "leave"` 可让命令继续运行。
+- MCP 客户端取消请求（`notifications/cancelled`）时同样会停止等待并发送 Ctrl+C，释放会话。
+- 可在单次调用中用 `shell`、`promptPattern`、`idleMs`、`lineEnding`、`onTimeout` 覆盖，或在 **设置 → MCP → 命令执行** 中按标签页/配置设置规则。
 - 开启流式捕获时，只有 POSIX 驱动读取数据流，其他模式读取屏幕内容。
 
 - 自动识别为 cmd.exe、但 PowerShell 在解析阶段就拒绝了这一行时，命令并没有执行，因此会改用 PowerShell 重新发送（`retried: true`），并记住该提示符。自动识别的结果会附带所依据的 `promptLine`。
@@ -387,6 +390,11 @@ npm run build
 ---
 
 ## 📝 更新日志
+
+### 未发布
+
+- `exec_command` 在类 shell 会话中超时时发送 Ctrl+C，避免终端被占用；结果包含 `timedOut` 和 `abortedOnTimeout`。新增 **超时自动中止** 设置（默认开启），单次调用可用 `onTimeout: "leave"` 覆盖。原样模式不会被打断。
+- MCP 客户端取消请求时同样适用。
 
 ### v1.9.0-rc.2 (2026-12-01) — 预发布
 

@@ -333,6 +333,7 @@ For clients that don't support SSE, use the STDIO bridge:
 | SFTP Enabled | Enable SFTP tools | true |
 | Environment Detection | Expose `get_session_environment` | false |
 | Command execution | Per tab/profile rules for `exec_command`: mode, wrapper template, prompt regex, Enter key, idle time | none (auto) |
+| Abort on exec timeout | Send Ctrl+C to shell-like sessions when `exec_command`'s timeout elapses (raw mode excluded); also applies when the MCP client cancels | true |
 | Direct Tool API | Enable compatibility endpoint `/api/tool/:name` (manual config only) | false |
 
 Click **Approve** or **Reject** to resolve an approval prompt. Clicking the backdrop or pressing Escape keeps it open until you choose or the two-minute timeout expires.
@@ -355,7 +356,9 @@ Click **Approve** or **Reject** to resolve an approval prompt. Clicking the back
 - **Auto** keeps the POSIX drivers unless the prompt or profile clearly shows PowerShell, cmd.exe or RouterOS. Non-POSIX shells that emit OSC 133 use those marks.
 - If a shell prints none of the wrapper's start marker and its prompt comes back, the call returns `wrapperRejected: true` instead of waiting for the timeout, and later commands at that prompt use raw mode.
 - Raw mode stops at pagers such as `--More--` and reports `pagerDetected: true`. Pass `promptPattern` for unusual prompts and `idleMs` for output that pauses.
-- Override per call with `shell`, `promptPattern`, `idleMs` and `lineEnding`, or per tab/profile in **Settings → MCP → Command execution**.
+- When the timeout elapses, Ctrl+C is sent in shell-like modes (bash/zsh/sh/fish, PowerShell, cmd, templates, OSC 133) so the terminal is not left blocked; results report `timedOut` and `abortedOnTimeout`. Raw mode is never interrupted. Pass `onTimeout: "leave"` to keep the command running.
+- The same interruption happens when the MCP client cancels the request (`notifications/cancelled`); the wait stops and Ctrl+C frees the session.
+- Override per call with `shell`, `promptPattern`, `idleMs`, `lineEnding` and `onTimeout`, or per tab/profile in **Settings → MCP → Command execution**.
 - With Stream Capture on, only the POSIX drivers read the stream; the other modes read the screen.
 
 - If auto detection picks cmd.exe but PowerShell refuses the line while parsing it, nothing has run, so the command is sent again as PowerShell (`retried: true`) and the prompt is remembered. Results from auto detection include the `promptLine` they were based on.
@@ -425,6 +428,11 @@ This project builds upon the work of [tabby-mcp-server](https://github.com/thuan
 ---
 
 ## 📝 Changelog
+
+### Unreleased
+
+- `exec_command` sends Ctrl+C when its timeout elapses in a shell-like session, so the terminal is not left blocked; results include `timedOut` and `abortedOnTimeout`. The new **Abort on exec timeout** setting (default on) controls it, and `onTimeout: "leave"` overrides it per call. Raw mode is never interrupted.
+- The same interruption applies when the MCP client cancels the request.
 
 ### v1.9.0-rc.2 (2026-12-01) — prerelease
 
