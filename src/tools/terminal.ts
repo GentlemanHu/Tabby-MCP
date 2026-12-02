@@ -514,19 +514,8 @@ The same interruption happens when the MCP client cancels the request.`,
                     };
                 }
 
-                // Check pair programming mode
-                if (this.config.store.mcp?.pairProgrammingMode?.enabled) {
-                    if (this.config.store.mcp?.pairProgrammingMode?.showConfirmationDialog) {
-                        const confirmed = await this.dialogService.showCommandConfirmation(command, session.tabIndex);
-                        if (!confirmed) {
-                            return {
-                                content: [{ type: 'text', text: JSON.stringify({ success: false, error: 'Command rejected by user' }) }]
-                            };
-                        }
-                    }
-                }
-
                 let stopSemanticWatch: (() => void) | undefined;
+                let activeCommandRef: ActiveCommand | undefined;
                 let aborted = false;
                 let abortSource: 'client' | 'tool' | undefined;
                 let finished = false;
@@ -558,6 +547,23 @@ The same interruption happens when the MCP client cancels the request.`,
                     if (aborted) {
                         return cancelledResponse();
                     }
+
+                    // Check pair programming mode
+                    if (this.config.store.mcp?.pairProgrammingMode?.enabled) {
+                        if (this.config.store.mcp?.pairProgrammingMode?.showConfirmationDialog) {
+                            const confirmed = await this.dialogService.showCommandConfirmation(command, session.tabIndex);
+                            if (!confirmed) {
+                                return {
+                                    content: [{ type: 'text', text: JSON.stringify({ success: false, error: 'Command rejected by user' }) }]
+                                };
+                            }
+                        }
+                    }
+                    // The client may have cancelled while the approval dialog was open.
+                    if (aborted) {
+                        return cancelledResponse();
+                    }
+
                     // If session is closed and supports reconnect (e.g. SSH "Press any key to reconnect"),
                     // attempt auto-reconnect before failing (Issue #14 companion)
                     const tabAny = session.tab as any;
@@ -567,7 +573,7 @@ The same interruption happens when the MCP client cancels the request.`,
                             await tabAny.reconnect();
                             const waitStart = Date.now();
                             while (Date.now() - waitStart < 8000) {
-                                if (tabAny.session?.open === true) break;
+                                if (tabAny.session?.open === true || aborted) break;
                                 await new Promise(r => setTimeout(r, 200));
                             }
                         } catch (reconnectErr: any) {
@@ -639,6 +645,7 @@ The same interruption happens when the MCP client cancels the request.`,
                         endMarker: `__MCP_END_${timestamp}__`,
                         abort: () => { aborted = true; if (!abortSource) abortSource = 'tool'; }
                     };
+                    activeCommandRef = activeCommand;
                     this._activeCommands.set(session.sessionId, activeCommand);
                     this._activeCommandsSubject.next(new Map(this._activeCommands));
                     stopSemanticWatch = this.watchSemanticMarks(session);
@@ -697,15 +704,20 @@ The same interruption happens when the MCP client cancels the request.`,
                         }
                     }
 
-                    // Clean up active command
-                    this._activeCommands.delete(session.sessionId);
-                    this._activeCommandsSubject.next(new Map(this._activeCommands));
+                    // Clean up active command. Delete only our own entry: a second exec_command
+                    // may have registered while we were draining Ctrl+C.
+                    if (activeCommandRef && this._activeCommands.get(session.sessionId) === activeCommandRef) {
+                        this._activeCommands.delete(session.sessionId);
+                        this._activeCommandsSubject.next(new Map(this._activeCommands));
+                    }
 
                     // Add sessionId to result for reference
                     return { content: [{ type: 'text', text: JSON.stringify({ ...result, sessionId: session.sessionId, ...modeInfoOf(plan) }) }] };
                 } catch (error: any) {
-                    this._activeCommands.delete(session.sessionId);
-                    this._activeCommandsSubject.next(new Map(this._activeCommands));
+                    if (activeCommandRef && this._activeCommands.get(session.sessionId) === activeCommandRef) {
+                        this._activeCommands.delete(session.sessionId);
+                        this._activeCommandsSubject.next(new Map(this._activeCommands));
+                    }
 
                     this.logger.error('Command execution error:', error);
                     return {
@@ -1775,7 +1787,19 @@ Session targeting: sessionId (recommended) > tabIndex > title > profileName`,
                 }
 
                 // Send Ctrl+C
-                this.sendCtrlC(session);
+                const sent = this.sendCtrlC(session);
+                if (!sent) {
+                    return {
+                        content: [{
+                            type: 'text',
+                            text: JSON.stringify({
+                                success: false,
+                                sessionId: session.sessionId,
+                                error: 'Could not send Ctrl+C: the session is closed or input failed'
+                            })
+                        }]
+                    };
+                }
 
                 this.logger.info(`Aborted command in session ${session.sessionId}`);
                 return { content: [{ type: 'text', text: JSON.stringify({ success: true, sessionId: session.sessionId, message: 'Ctrl+C sent' }) }] };
@@ -1993,6 +2017,9 @@ After focusing, commands sent to that split tab will go to the focused pane.`,
     ): Promise<boolean> {
         const idle = this.createIdleTracker(session);
         const baseline = tailLines(prompt.before, 30);
+        // A longer idleMs is meant for detecting completion of normal output. After Ctrl+C the
+        // prompt appears immediately, so waiting that long would only delay the MCP response.
+        const drainIdleMs = Math.min(prompt.idleMs, 500);
         return this.waitUntil(() => {
             const { tail, idleFor } = idle();
             if (tail === baseline) {
@@ -2002,7 +2029,7 @@ After focusing, commands sent to that split tab will go to the focused pane.`,
                 lastNonEmptyLine(tail),
                 prompt.learnedPrompt,
                 idleFor,
-                prompt.idleMs,
+                drainIdleMs,
                 prompt.promptRegex
             );
         }, maxMs, 100);

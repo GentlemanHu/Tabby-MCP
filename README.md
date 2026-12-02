@@ -358,7 +358,7 @@ Click **Approve** or **Reject** to resolve an approval prompt. Clicking the back
 - Raw mode stops at pagers such as `--More--` and reports `pagerDetected: true`. Pass `promptPattern` for unusual prompts and `idleMs` for output that pauses.
 - When the timeout elapses, Ctrl+C is sent in shell-like modes (bash/zsh/sh/fish, PowerShell, cmd, templates, OSC 133) so the terminal is not left blocked; results report `timedOut` and `abortedOnTimeout`. Raw mode is never interrupted. Pass `onTimeout: "leave"` to keep the command running.
 - The same interruption happens when the MCP client cancels the request (`notifications/cancelled`); the wait stops and Ctrl+C frees the session.
-- Override per call with `shell`, `promptPattern`, `idleMs`, `lineEnding` and `onTimeout`, or per tab/profile in **Settings → MCP → Command execution**.
+- Override per call with `shell`, `promptPattern`, `idleMs`, `lineEnding` and `onTimeout`. Per-tab/profile mode, template, prompt regex, Enter key and idle time are in **Settings → MCP → Command execution**.
 - With Stream Capture on, only the POSIX drivers read the stream; the other modes read the screen.
 
 - If auto detection picks cmd.exe but PowerShell refuses the line while parsing it, nothing has run, so the command is sent again as PowerShell (`retried: true`) and the prompt is remembered. Results from auto detection include the `promptLine` they were based on.

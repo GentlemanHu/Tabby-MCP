@@ -213,7 +213,7 @@ function testTimeoutAutoAbort() {
     assert.match(read('src/types/types.ts'), /abortedOnTimeout\?: boolean/, 'CommandResult must report abortedOnTimeout');
 
     const timedOutSites = (terminal.match(/timedOut: true/g) || []).length;
-    assert.ok(timedOutSites >= 6, `Every timeout result must set timedOut (found ${timedOutSites})`);
+    assert.equal(timedOutSites, 7, `Every timeout result must set timedOut (found ${timedOutSites})`);
 }
 
 const tests = [

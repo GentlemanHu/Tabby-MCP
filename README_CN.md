@@ -320,7 +320,7 @@ npm run build
 - 原样模式遇到 `--More--` 等分页提示会停下并返回 `pagerDetected: true`。提示符特殊时传 `promptPattern`，输出中途会停顿时调大 `idleMs`。
 - 超时时，在类 shell 模式（bash/zsh/sh/fish、PowerShell、cmd、模板、OSC 133）中发送 Ctrl+C，避免终端被占用；结果会带上 `timedOut` 和 `abortedOnTimeout`。原样模式不会被打断。传 `onTimeout: "leave"` 可让命令继续运行。
 - MCP 客户端取消请求（`notifications/cancelled`）时同样会停止等待并发送 Ctrl+C，释放会话。
-- 可在单次调用中用 `shell`、`promptPattern`、`idleMs`、`lineEnding`、`onTimeout` 覆盖，或在 **设置 → MCP → 命令执行** 中按标签页/配置设置规则。
+- 可在单次调用中用 `shell`、`promptPattern`、`idleMs`、`lineEnding`、`onTimeout` 覆盖。按标签页/配置设置模式、模板、提示符正则、回车键和静默时长的规则在 **设置 → MCP → 命令执行** 中。
 - 开启流式捕获时，只有 POSIX 驱动读取数据流，其他模式读取屏幕内容。
 
 - 自动识别为 cmd.exe、但 PowerShell 在解析阶段就拒绝了这一行时，命令并没有执行，因此会改用 PowerShell 重新发送（`retried: true`），并记住该提示符。自动识别的结果会附带所依据的 `promptLine`。
