@@ -328,6 +328,15 @@ import {
       <hr />
       <h4>⌨️ {{ t('mcp.exec.title') }}</h4>
       <small class="form-text text-muted mb-2">{{ t('mcp.exec.desc') }}</small>
+      <div class="form-group mt-2">
+        <div class="checkbox">
+          <label>
+            <input type="checkbox" [(ngModel)]="config.store.mcp.autoAbortOnTimeout" (change)="saveConfig()">
+            {{ t('mcp.exec.autoAbortOnTimeout') }}
+          </label>
+        </div>
+        <small class="form-text text-muted">{{ t('mcp.exec.autoAbortOnTimeout.desc') }}</small>
+      </div>
       <div class="exec-rule" *ngFor="let rule of execRules; let i = index">
         <div class="exec-rule-row">
           <input type="checkbox" [(ngModel)]="rule.enabled" (change)="saveExecRules()" [title]="t('mcp.exec.enabled')">
@@ -971,6 +980,9 @@ export class McpSettingsTabComponent implements OnInit, OnDestroy {
     }
     if (this.config.store.mcp.backgroundExecution.wakeRestoredTabs === undefined) {
       this.config.store.mcp.backgroundExecution.wakeRestoredTabs = false;
+    }
+    if (this.config.store.mcp.autoAbortOnTimeout === undefined) {
+      this.config.store.mcp.autoAbortOnTimeout = true;
     }
     // Ensure sftp config exists
     if (!this.config.store.mcp.sftp) {

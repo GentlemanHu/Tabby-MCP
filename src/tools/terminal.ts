@@ -11,12 +11,12 @@ import { McpLoggerService } from '../services/mcpLogger.service';
 import { DialogService } from '../services/dialog.service';
 import { McpTool, ActiveCommand, CommandResult, EnhancedTerminalSession, SessionLocator } from '../types/types';
 import {
-    ExecMode, ExecRule, LineEndingSetting, ShellOverride, TemplateEscape, SHELL_OVERRIDES, LINE_ENDINGS,
+    ExecMode, ExecRule, LineEndingSetting, ShellOverride, TemplateEscape, TimeoutAction, SHELL_OVERRIDES, LINE_ENDINGS,
     WRAPPER_REJECT_IDLE_MS, buildBuiltinWrapper, buildPosixWrapper, buildTemplateLines, clampIdleMs,
     classifyPromptLine, compilePromptPattern, containsCommandFinishedMark, extractMarkedOutput, extractRawOutput,
     findEndMarker, findMatchingRule, findPrintedStartMarker, isPagerLine, isPosixMode, isPromptReturned,
     isEchoLine, isPowerShellParseError, LearnedMode, lastNonEmptyLine, lineEndingFor, normalizeTerminalText, parseSemanticCommand, resolveAutoMode,
-    splitLines, tailLines, trimTrailingEmptyLines, validateTemplate
+    resolveTimeoutAction, splitLines, supportsInterrupt, tailLines, trimTrailingEmptyLines, validateTemplate
 } from './execDrivers';
 
 /** How exec_command will run a command in a given session (Issue #18) */
@@ -455,7 +455,12 @@ Rules in Settings → MCP → Command execution can set the mode, a wrapper temp
 The result reports "mode" and "modeReason".
 
 For interactive/paging commands (less, vim, top), set waitForOutput=false.
-For long-running commands, increase timeout or use waitForOutput=false and poll with get_terminal_buffer.`,
+For long-running commands, increase timeout or use waitForOutput=false and poll with get_terminal_buffer.
+
+Timeouts: when the timeout elapses in a shell-like mode (not raw), Ctrl+C is sent so the
+terminal is usable again; the result reports timedOut and abortedOnTimeout. Pass
+onTimeout: "leave" to keep the command running (default from Settings → MCP → Command execution).
+The same interruption happens when the MCP client cancels the request.`,
             schema: z.object({
                 command: z.string().describe('Command to execute'),
                 sessionId: z.string().optional().describe('Stable session ID (recommended, from get_session_list)'),
@@ -469,7 +474,9 @@ For long-running commands, increase timeout or use waitForOutput=false and poll 
                 promptPattern: z.string().optional().describe('Regex matching the prompt line; used by raw mode to detect completion'),
                 idleMs: z.number().optional().describe('Raw mode: quiet time in ms before the returned prompt counts as done (default: 1200)'),
                 lineEnding: z.enum(LINE_ENDINGS as [LineEndingSetting, ...LineEndingSetting[]]).optional()
-                    .describe('Enter key sent after the command (default: auto = LF for POSIX shells, CR otherwise)')
+                    .describe('Enter key sent after the command (default: auto = LF for POSIX shells, CR otherwise)'),
+                onTimeout: z.enum(['abort', 'leave']).optional()
+                    .describe("On timeout: 'abort' sends Ctrl+C to shell-like modes; 'leave' keeps the command running (default: Settings → MCP → Command execution)")
             }),
             handler: async (params: {
                 command: string;
@@ -483,9 +490,14 @@ For long-running commands, increase timeout or use waitForOutput=false and poll 
                 promptPattern?: string;
                 idleMs?: number;
                 lineEnding?: LineEndingSetting;
-            }) => {
-                const { command, sessionId, tabIndex, title, profileName, waitForOutput = true, timeout: rawTimeout = 30000 } = params;
+                onTimeout?: TimeoutAction;
+            }, context?: { signal?: AbortSignal }) => {
+                const { command, sessionId, tabIndex, title, profileName, waitForOutput = true, timeout: rawTimeout = 30000, onTimeout } = params;
                 const timeout = Math.min(rawTimeout, 300000); // Max 5 minutes
+                const timeoutAction = resolveTimeoutAction(
+                    onTimeout,
+                    this.config.store.mcp?.autoAbortOnTimeout !== false
+                );
 
                 // Find session using locator
                 const session = this.findSessionByLocator({ sessionId, tabIndex, title, profileName });
@@ -502,20 +514,56 @@ For long-running commands, increase timeout or use waitForOutput=false and poll 
                     };
                 }
 
-                // Check pair programming mode
-                if (this.config.store.mcp?.pairProgrammingMode?.enabled) {
-                    if (this.config.store.mcp?.pairProgrammingMode?.showConfirmationDialog) {
-                        const confirmed = await this.dialogService.showCommandConfirmation(command, session.tabIndex);
-                        if (!confirmed) {
-                            return {
-                                content: [{ type: 'text', text: JSON.stringify({ success: false, error: 'Command rejected by user' }) }]
-                            };
+                let stopSemanticWatch: (() => void) | undefined;
+                let activeCommandRef: ActiveCommand | undefined;
+                let aborted = false;
+                let abortSource: 'client' | 'tool' | undefined;
+                let finished = false;
+                const cancellation = context?.signal;
+                const cancelledResponse = () => ({
+                    content: [{
+                        type: 'text',
+                        text: JSON.stringify({
+                            success: false,
+                            sessionId: session.sessionId,
+                            error: 'Request cancelled by the MCP client',
+                            aborted: true
+                        })
+                    }]
+                });
+                const onClientAbort = () => {
+                    if (finished) return;
+                    if (abortSource !== 'tool') abortSource = 'client';
+                    aborted = true;
+                };
+                try {
+                    if (cancellation) {
+                        if (cancellation.aborted) {
+                            onClientAbort();
+                        } else {
+                            cancellation.addEventListener('abort', onClientAbort, { once: true });
                         }
                     }
-                }
+                    if (aborted) {
+                        return cancelledResponse();
+                    }
 
-                let stopSemanticWatch: (() => void) | undefined;
-                try {
+                    // Check pair programming mode
+                    if (this.config.store.mcp?.pairProgrammingMode?.enabled) {
+                        if (this.config.store.mcp?.pairProgrammingMode?.showConfirmationDialog) {
+                            const confirmed = await this.dialogService.showCommandConfirmation(command, session.tabIndex);
+                            if (!confirmed) {
+                                return {
+                                    content: [{ type: 'text', text: JSON.stringify({ success: false, error: 'Command rejected by user' }) }]
+                                };
+                            }
+                        }
+                    }
+                    // The client may have cancelled while the approval dialog was open.
+                    if (aborted) {
+                        return cancelledResponse();
+                    }
+
                     // If session is closed and supports reconnect (e.g. SSH "Press any key to reconnect"),
                     // attempt auto-reconnect before failing (Issue #14 companion)
                     const tabAny = session.tab as any;
@@ -525,7 +573,7 @@ For long-running commands, increase timeout or use waitForOutput=false and poll 
                             await tabAny.reconnect();
                             const waitStart = Date.now();
                             while (Date.now() - waitStart < 8000) {
-                                if (tabAny.session?.open === true) break;
+                                if (tabAny.session?.open === true || aborted) break;
                                 await new Promise(r => setTimeout(r, 200));
                             }
                         } catch (reconnectErr: any) {
@@ -566,6 +614,10 @@ For long-running commands, increase timeout or use waitForOutput=false and poll 
                     });
                     const modeInfo = modeInfoOf(plan);
 
+                    if (aborted) {
+                        return cancelledResponse();
+                    }
+
                     // For non-waiting mode, just send the command
                     if (!waitForOutput) {
                         session.tab.sendInput(command + plan.lineEnding);
@@ -584,7 +636,6 @@ For long-running commands, increase timeout or use waitForOutput=false and poll 
                     }
 
                     // Track active command
-                    let aborted = false;
                     const timestamp = Date.now();
                     const activeCommand: ActiveCommand = {
                         tabId: session.tabIndex,
@@ -592,8 +643,9 @@ For long-running commands, increase timeout or use waitForOutput=false and poll 
                         timestamp,
                         startMarker: `__MCP_START_${timestamp}__`,
                         endMarker: `__MCP_END_${timestamp}__`,
-                        abort: () => { aborted = true; }
+                        abort: () => { aborted = true; if (!abortSource) abortSource = 'tool'; }
                     };
+                    activeCommandRef = activeCommand;
                     this._activeCommands.set(session.sessionId, activeCommand);
                     this._activeCommandsSubject.next(new Map(this._activeCommands));
                     stopSemanticWatch = this.watchSemanticMarks(session);
@@ -631,21 +683,49 @@ For long-running commands, increase timeout or use waitForOutput=false and poll 
                         this.learnedModes.delete(session.sessionId);
                     }
 
-                    // Clean up active command
-                    this._activeCommands.delete(session.sessionId);
-                    this._activeCommandsSubject.next(new Map(this._activeCommands));
+                    finished = true;
+
+                    // The wait ended without the command finishing: free the terminal for shell-like modes.
+                    // Client cancellation always stops the wait; only the Ctrl+C follows onTimeout/the setting.
+                    const timedOutAbort = result.timedOut === true && timeoutAction === 'abort';
+                    const cancelledByClient = result.aborted === true && abortSource === 'client'
+                        && timeoutAction === 'abort';
+                    if ((timedOutAbort || cancelledByClient) && supportsInterrupt(plan.mode)) {
+                        const drainMs = Math.min(4000, Math.max(1500, run.prompt.idleMs * 2));
+                        const stopped = await this.stopRemoteCommand(session, plan.mode, run.prompt, drainMs);
+                        if (stopped && result.timedOut === true) {
+                            result = {
+                                ...result,
+                                abortedOnTimeout: true,
+                                hint: result.hint
+                                    ? `${result.hint} Ctrl+C was sent to stop the command.`
+                                    : 'Ctrl+C was sent to stop the command after the timeout.'
+                            };
+                        }
+                    }
+
+                    // Clean up active command. Delete only our own entry: a second exec_command
+                    // may have registered while we were draining Ctrl+C.
+                    if (activeCommandRef && this._activeCommands.get(session.sessionId) === activeCommandRef) {
+                        this._activeCommands.delete(session.sessionId);
+                        this._activeCommandsSubject.next(new Map(this._activeCommands));
+                    }
 
                     // Add sessionId to result for reference
                     return { content: [{ type: 'text', text: JSON.stringify({ ...result, sessionId: session.sessionId, ...modeInfoOf(plan) }) }] };
                 } catch (error: any) {
-                    this._activeCommands.delete(session.sessionId);
-                    this._activeCommandsSubject.next(new Map(this._activeCommands));
+                    if (activeCommandRef && this._activeCommands.get(session.sessionId) === activeCommandRef) {
+                        this._activeCommands.delete(session.sessionId);
+                        this._activeCommandsSubject.next(new Map(this._activeCommands));
+                    }
 
                     this.logger.error('Command execution error:', error);
                     return {
                         content: [{ type: 'text', text: JSON.stringify({ success: false, error: error.message }) }]
                     };
                 } finally {
+                    finished = true;
+                    cancellation?.removeEventListener('abort', onClientAbort);
                     stopSemanticWatch?.();
                 }
             }
@@ -1707,7 +1787,19 @@ Session targeting: sessionId (recommended) > tabIndex > title > profileName`,
                 }
 
                 // Send Ctrl+C
-                session.tab.sendInput('\x03');
+                const sent = this.sendCtrlC(session);
+                if (!sent) {
+                    return {
+                        content: [{
+                            type: 'text',
+                            text: JSON.stringify({
+                                success: false,
+                                sessionId: session.sessionId,
+                                error: 'Could not send Ctrl+C: the session is closed or input failed'
+                            })
+                        }]
+                    };
+                }
 
                 this.logger.info(`Aborted command in session ${session.sessionId}`);
                 return { content: [{ type: 'text', text: JSON.stringify({ success: true, sessionId: session.sessionId, message: 'Ctrl+C sent' }) }] };
@@ -1897,6 +1989,70 @@ After focusing, commands sent to that split tab will go to the focused pane.`,
         }
     }
 
+    /** Is the underlying session still open? */
+    private isSessionOpen(session: TerminalSessionWithTab): boolean {
+        const sessionObj = (session.tab as any).session;
+        return !(sessionObj && sessionObj.open === false);
+    }
+
+    /** Send Ctrl+C once, unless the session is already closed. */
+    private sendCtrlC(session: TerminalSessionWithTab): boolean {
+        if (!this.isSessionOpen(session)) {
+            return false;
+        }
+        try {
+            session.tab.sendInput('\x03');
+            return true;
+        } catch (error: any) {
+            this.logger.warn(`[Exec] Failed to send Ctrl+C to session ${session.sessionId}: ${error?.message || error}`);
+            return false;
+        }
+    }
+
+    /** Best-effort wait for the prompt after Ctrl+C; bounded so the MCP response is not held. */
+    private async waitForPromptAfterAbort(
+        session: TerminalSessionWithTab,
+        prompt: PromptContext,
+        maxMs: number
+    ): Promise<boolean> {
+        const idle = this.createIdleTracker(session);
+        const baseline = tailLines(prompt.before, 30);
+        // A longer idleMs is meant for detecting completion of normal output. After Ctrl+C the
+        // prompt appears immediately, so waiting that long would only delay the MCP response.
+        const drainIdleMs = Math.min(prompt.idleMs, 500);
+        return this.waitUntil(() => {
+            const { tail, idleFor } = idle();
+            if (tail === baseline) {
+                return false;
+            }
+            return isPromptReturned(
+                lastNonEmptyLine(tail),
+                prompt.learnedPrompt,
+                idleFor,
+                drainIdleMs,
+                prompt.promptRegex
+            );
+        }, maxMs, 100);
+    }
+
+    /** Stop a command that outlived its wait. Shell-like modes only; raw device CLIs are left alone. */
+    private async stopRemoteCommand(
+        session: TerminalSessionWithTab,
+        mode: ExecMode,
+        prompt: PromptContext,
+        drainMs: number
+    ): Promise<boolean> {
+        if (!supportsInterrupt(mode)) {
+            return false;
+        }
+        if (!this.sendCtrlC(session)) {
+            return false;
+        }
+        this.logger.info(`[Exec] Sent Ctrl+C to session ${session.sessionId} after the wait ended`);
+        await this.waitForPromptAfterAbort(session, prompt, drainMs);
+        return true;
+    }
+
     /** Returns the last screen lines and how long they have stayed unchanged */
     private createIdleTracker(session: TerminalSessionWithTab): () => { tail: string; idleFor: number } {
         let signature: string | undefined;
@@ -1997,7 +2153,7 @@ After focusing, commands sent to that split tab will go to the focused pane.`,
 
         while (Date.now() - startTime < timeout) {
             if (isAborted()) {
-                return { success: false, output: '', error: 'Command aborted' };
+                return { success: false, output: '', error: 'Command aborted', aborted: true };
             }
             const closed = this.getClosedSessionResult(session);
             if (closed) {
@@ -2026,13 +2182,17 @@ After focusing, commands sent to that split tab will go to the focused pane.`,
             await new Promise(resolve => setTimeout(resolve, pollInterval));
         }
 
+        if (isAborted()) {
+            return { success: false, output: '', error: 'Command aborted', aborted: true };
+        }
         const full = this.getTerminalPlainText(session);
         const startIndex = findPrintedStartMarker(full, startMarker);
         return {
             success: false,
             output: startIndex !== -1 ? full.slice(startIndex).trim() : '',
             error: startIndex !== -1 ? 'Command timeout (partial output captured)' : 'Command timeout',
-            exitCode: -1
+            exitCode: -1,
+            timedOut: true
         };
     }
 
@@ -2051,7 +2211,7 @@ After focusing, commands sent to that split tab will go to the focused pane.`,
 
         while (Date.now() - startTime < timeout) {
             if (isAborted()) {
-                return { success: false, output: '', error: 'Command aborted' };
+                return { success: false, output: '', error: 'Command aborted', aborted: true };
             }
             const closed = this.getClosedSessionResult(session);
             if (closed) {
@@ -2087,13 +2247,17 @@ After focusing, commands sent to that split tab will go to the focused pane.`,
             await new Promise(resolve => setTimeout(resolve, pollInterval));
         }
 
+        if (isAborted()) {
+            return { success: false, output: '', error: 'Command aborted', aborted: true };
+        }
         const full = this.getTerminalPlainText(session);
         return {
             success: false,
             output: extractRawOutput(prompt.before, full, command, false).output,
             error: 'Command timeout (the prompt did not return; partial output captured)',
             exitCode: -1,
-            hint: 'For an unusual prompt pass promptPattern; for long output that pauses, raise idleMs.'
+            hint: 'For an unusual prompt pass promptPattern; for long output that pauses, raise idleMs.',
+            timedOut: true
         };
     }
 
@@ -2125,7 +2289,7 @@ After focusing, commands sent to that split tab will go to the focused pane.`,
 
             while (Date.now() - startTime < timeout) {
                 if (isAborted()) {
-                    return { success: false, output: '', error: 'Command aborted' };
+                    return { success: false, output: '', error: 'Command aborted', aborted: true };
                 }
                 const closed = this.getClosedSessionResult(session);
                 if (closed) {
@@ -2161,12 +2325,16 @@ After focusing, commands sent to that split tab will go to the focused pane.`,
                 await new Promise(resolve => setTimeout(resolve, pollInterval));
             }
 
+            if (isAborted()) {
+                return { success: false, output: '', error: 'Command aborted', aborted: true };
+            }
             const newline = data.indexOf('\n');
             return {
                 success: false,
                 output: newline !== -1 ? normalizeTerminalText(data.slice(newline + 1)).trim() : '',
                 error: 'Command timeout (no OSC 133 command-finished mark)',
-                exitCode: -1
+                exitCode: -1,
+                timedOut: true
             };
         } finally {
             subscription.unsubscribe();
@@ -2233,7 +2401,7 @@ After focusing, commands sent to that split tab will go to the focused pane.`,
 
         while (Date.now() - startTime < timeout) {
             if (isAborted()) {
-                return { success: false, output: '', error: 'Command aborted' };
+                return { success: false, output: '', error: 'Command aborted', aborted: true };
             }
 
             // Check if session is still valid - abort immediately if disconnected
@@ -2318,6 +2486,10 @@ After focusing, commands sent to that split tab will go to the focused pane.`,
             await new Promise(resolve => setTimeout(resolve, pollInterval));
         }
 
+        if (isAborted()) {
+            return { success: false, output: '', error: 'Command aborted', aborted: true };
+        }
+
         // On timeout, return partial output if start marker found
         const buffer = this.getTerminalBufferText(session);
         const startIndex = buffer.lastIndexOf(startMarker);
@@ -2335,11 +2507,12 @@ After focusing, commands sent to that split tab will go to the focused pane.`,
                 success: false,
                 output: partialOutput,
                 error: 'Command timeout (partial output captured)',
-                exitCode: -1
+                exitCode: -1,
+                timedOut: true
             };
         }
 
-        return { success: false, output: '', error: 'Command timeout' };
+        return { success: false, output: '', error: 'Command timeout', timedOut: true };
     }
     /**
      * Wait for command output using Stream Capture (Observable)
@@ -2366,6 +2539,10 @@ After focusing, commands sent to that split tab will go to the focused pane.`,
                 if (resolved) return;
                 resolved = true;
                 cleanup();
+                if (isAborted()) {
+                    resolve({ success: false, output: '', error: 'Command aborted', aborted: true });
+                    return;
+                }
                 // Timeout logic
                 const startIndex = buffer.lastIndexOf(startMarker);
                 if (startIndex !== -1) {
@@ -2380,10 +2557,11 @@ After focusing, commands sent to that split tab will go to the focused pane.`,
                         success: false,
                         output: partialOutput,
                         error: 'Command timeout (partial output captured via stream)',
-                        exitCode: -1
+                        exitCode: -1,
+                        timedOut: true
                     });
                 } else {
-                    resolve({ success: false, output: '', error: 'Command timeout' });
+                    resolve({ success: false, output: '', error: 'Command timeout', timedOut: true });
                 }
             }, timeout);
 
@@ -2392,6 +2570,12 @@ After focusing, commands sent to that split tab will go to the focused pane.`,
             const healthCheckId = setInterval(() => {
                 if (resolved) {
                     clearInterval(healthCheckId);
+                    return;
+                }
+                if (isAborted()) {
+                    resolved = true;
+                    cleanup();
+                    resolve({ success: false, output: '', error: 'Command aborted', aborted: true });
                     return;
                 }
                 const tabAny = session.tab as any;
@@ -2438,7 +2622,7 @@ After focusing, commands sent to that split tab will go to the focused pane.`,
                     if (isAborted()) {
                         resolved = true;
                         cleanup();
-                        resolve({ success: false, output: '', error: 'Command aborted' });
+                        resolve({ success: false, output: '', error: 'Command aborted', aborted: true });
                         return;
                     }
 
