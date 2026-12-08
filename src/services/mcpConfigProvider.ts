@@ -62,8 +62,9 @@ export class McpConfigProvider extends ConfigProvider {
                 enabled: false,
                 apiKeys: []
             },
-            // Send Ctrl+C when exec_command times out in shell-like modes (raw mode is never interrupted)
-            autoAbortOnTimeout: true,
+            // Send Ctrl+C when exec_command times out in shell-like modes (raw mode is never interrupted).
+            // Opt-in: a long command that outlives a short timeout (package install, build) keeps running.
+            autoAbortOnTimeout: false,
             // Per tab/profile execution rules for exec_command (Issue #18); empty = auto detection only
             execRules: []
         }

@@ -982,7 +982,7 @@ export class McpSettingsTabComponent implements OnInit, OnDestroy {
       this.config.store.mcp.backgroundExecution.wakeRestoredTabs = false;
     }
     if (this.config.store.mcp.autoAbortOnTimeout === undefined) {
-      this.config.store.mcp.autoAbortOnTimeout = true;
+      this.config.store.mcp.autoAbortOnTimeout = false;
     }
     // Ensure sftp config exists
     if (!this.config.store.mcp.sftp) {

@@ -333,7 +333,7 @@ For clients that don't support SSE, use the STDIO bridge:
 | SFTP Enabled | Enable SFTP tools | true |
 | Environment Detection | Expose `get_session_environment` | false |
 | Command execution | Per tab/profile rules for `exec_command`: mode, wrapper template, prompt regex, Enter key, idle time | none (auto) |
-| Abort on exec timeout | Send Ctrl+C to shell-like sessions when `exec_command`'s timeout elapses (raw mode excluded); also applies when the MCP client cancels | true |
+| Abort on exec timeout | Send Ctrl+C to shell-like sessions when `exec_command`'s timeout elapses (raw mode excluded); also applies when the MCP client cancels | false |
 | Direct Tool API | Enable compatibility endpoint `/api/tool/:name` (manual config only) | false |
 
 Click **Approve** or **Reject** to resolve an approval prompt. Clicking the backdrop or pressing Escape keeps it open until you choose or the two-minute timeout expires.
@@ -356,14 +356,14 @@ Click **Approve** or **Reject** to resolve an approval prompt. Clicking the back
 - **Auto** keeps the POSIX drivers unless the prompt or profile clearly shows PowerShell, cmd.exe or RouterOS. Non-POSIX shells that emit OSC 133 use those marks.
 - If a shell prints none of the wrapper's start marker and its prompt comes back, the call returns `wrapperRejected: true` instead of waiting for the timeout, and later commands at that prompt use raw mode.
 - Raw mode stops at pagers such as `--More--` and reports `pagerDetected: true`. Pass `promptPattern` for unusual prompts and `idleMs` for output that pauses.
-- When the timeout elapses, Ctrl+C is sent in shell-like modes (bash/zsh/sh/fish, PowerShell, cmd, templates, OSC 133) so the terminal is not left blocked; results report `timedOut` and `abortedOnTimeout`. Raw mode is never interrupted. Pass `onTimeout: "leave"` to keep the command running.
-- The same interruption happens when the MCP client cancels the request (`notifications/cancelled`); the wait stops and Ctrl+C frees the session.
+- When the timeout elapses the result reports `timedOut: true` and, by default, the command keeps running (a package install or build is not cut off). Pass `onTimeout: "abort"`, or turn on **Abort on exec timeout**, to send Ctrl+C in shell-like modes (bash/zsh/sh/fish, PowerShell, cmd, templates, OSC 133); the result then also reports `abortedOnTimeout`. Raw mode is never interrupted. Ctrl+C stops the running program; in `a; b` the shell may still run `b`.
+- When the MCP client cancels the request (`notifications/cancelled`), the wait stops at once; Ctrl+C follows the same choice.
 - Override per call with `shell`, `promptPattern`, `idleMs`, `lineEnding` and `onTimeout`. Per-tab/profile mode, template, prompt regex, Enter key and idle time are in **Settings → MCP → Command execution**.
 - With Stream Capture on, only the POSIX drivers read the stream; the other modes read the screen.
 
 - If auto detection picks cmd.exe but PowerShell refuses the line while parsing it, nothing has run, so the command is sent again as PowerShell (`retried: true`) and the prompt is remembered. Results from auto detection include the `promptLine` they were based on.
 
-> ⚠️ Prerelease. Tested by a user ([Issue #18](https://github.com/GentlemanHu/Tabby-MCP/issues/18)) with CMD and PowerShell 5.1 over Tabby SSH profiles and RouterOS 7.25.1 in raw mode. OSC 133 and templates have not been tested on real systems yet.
+> Tested by a user ([Issue #18](https://github.com/GentlemanHu/Tabby-MCP/issues/18)) with CMD and PowerShell 5.1 over Tabby SSH profiles and RouterOS 7.25.1 in raw mode. OSC 133 and templates have not been tested on real systems yet.
 
 ---
 
@@ -429,10 +429,14 @@ This project builds upon the work of [tabby-mcp-server](https://github.com/thuan
 
 ## 📝 Changelog
 
-### Unreleased
+### v1.9.0 (2026-12-09)
 
-- `exec_command` sends Ctrl+C when its timeout elapses in a shell-like session, so the terminal is not left blocked; results include `timedOut` and `abortedOnTimeout`. The new **Abort on exec timeout** setting (default on) controls it, and `onTimeout: "leave"` overrides it per call. Raw mode is never interrupted.
-- The same interruption applies when the MCP client cancels the request.
+Stable release of the 1.9.0-rc.1 / rc.2 line. Published to [GitHub](https://github.com/GentlemanHu/Tabby-MCP/releases/tag/v1.9.0) and npm (`tabby-mcp-server@1.9.0`).
+
+- `exec_command` works with PowerShell, cmd.exe, OSC 133 shells and device CLIs such as RouterOS ([Issue #18](https://github.com/GentlemanHu/Tabby-MCP/issues/18)); see [Shells & devices](#-shells--devices) and the rc entries below.
+- Timeouts report `timedOut`. `onTimeout: "abort"` or the new **Abort on exec timeout** setting (off by default) sends Ctrl+C in shell-like modes; MCP client cancellation stops the wait ([PR #19](https://github.com/GentlemanHu/Tabby-MCP/pull/19), thanks [@MyLovePoppet](https://github.com/MyLovePoppet)).
+- `abort_command` reports failure when Ctrl+C cannot be sent to a closed session.
+- Restored tabs, Start restored tabs in the background, and serial `quick_connect` were checked in a running Tabby 1.0.238 on macOS.
 
 ### v1.9.0-rc.2 (2026-12-01) — prerelease
 

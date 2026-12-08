@@ -208,7 +208,7 @@ function testTimeoutAutoAbort() {
     assert.match(exec, /stopRemoteCommand\(session, plan\.mode/, 'exec_command must stop shell-like commands when the wait ends');
     assert.match(terminal, /sendCtrlC\(session\)/, 'exec_command must send Ctrl+C when interrupting');
 
-    assert.match(read('src/services/mcpConfigProvider.ts'), /autoAbortOnTimeout: true/, 'Auto-abort must default to on');
+    assert.match(read('src/services/mcpConfigProvider.ts'), /autoAbortOnTimeout: false/, 'Auto-abort must stay opt-in so long commands are not interrupted');
     assert.match(read('src/types/types.ts'), /timedOut\?: boolean/, 'CommandResult must report timedOut');
     assert.match(read('src/types/types.ts'), /abortedOnTimeout\?: boolean/, 'CommandResult must report abortedOnTimeout');
 

@@ -457,10 +457,10 @@ The result reports "mode" and "modeReason".
 For interactive/paging commands (less, vim, top), set waitForOutput=false.
 For long-running commands, increase timeout or use waitForOutput=false and poll with get_terminal_buffer.
 
-Timeouts: when the timeout elapses in a shell-like mode (not raw), Ctrl+C is sent so the
-terminal is usable again; the result reports timedOut and abortedOnTimeout. Pass
-onTimeout: "leave" to keep the command running (default from Settings → MCP → Command execution).
-The same interruption happens when the MCP client cancels the request.`,
+Timeouts: the result reports timedOut. With onTimeout: "abort" (or the "Send Ctrl+C when a command
+times out" setting) Ctrl+C is sent in shell-like modes (not raw) so the terminal is usable again,
+and the result also reports abortedOnTimeout. The default leaves the command running; check it with
+get_terminal_buffer or stop it with abort_command. The same choice applies when the MCP client cancels.`,
             schema: z.object({
                 command: z.string().describe('Command to execute'),
                 sessionId: z.string().optional().describe('Stable session ID (recommended, from get_session_list)'),
@@ -496,7 +496,7 @@ The same interruption happens when the MCP client cancels the request.`,
                 const timeout = Math.min(rawTimeout, 300000); // Max 5 minutes
                 const timeoutAction = resolveTimeoutAction(
                     onTimeout,
-                    this.config.store.mcp?.autoAbortOnTimeout !== false
+                    this.config.store.mcp?.autoAbortOnTimeout === true
                 );
 
                 // Find session using locator

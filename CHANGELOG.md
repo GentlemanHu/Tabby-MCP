@@ -2,12 +2,17 @@
 
 All notable changes to Tabby-MCP will be documented in this file.
 
-## [Unreleased]
+## [1.9.0] - 2026-12-09
+
+Stable release of the 1.9.0-rc.1 / rc.2 line ([Issue #18](https://github.com/GentlemanHu/Tabby-MCP/issues/18)). Published to GitHub and npm.
+
+Checked in a running Tabby 1.0.238 on macOS: timeout leave/abort, MCP client cancellation, restored tabs (`terminalReady`, `terminalNotReady`), Start restored tabs in the background, and `quick_connect` for telnet and serial. Windows shells and RouterOS were tested by the Issue #18 reporter on rc.1.
 
 ### ✨ Added
-- **Auto-interrupt when `exec_command` stops waiting**: when the timeout elapses in a shell-like session (bash/zsh/sh/fish, PowerShell, cmd, templates, OSC 133), Ctrl+C is sent so the terminal is not left blocked and the next command does not queue behind a runaway process. Results report `timedOut` and `abortedOnTimeout`; a best-effort prompt drain follows. Raw mode (routers, switches, device CLIs) is never interrupted.
-- **MCP client cancellation**: when the client cancels the request (`notifications/cancelled`), the wait stops immediately and the same Ctrl+C behavior frees the session.
-- New **Abort on exec timeout** setting (Settings → MCP → Command execution, default on) and per-call `onTimeout: "abort" | "leave"` override.
+- **Interrupt on timeout and client cancellation** ([PR #19](https://github.com/GentlemanHu/Tabby-MCP/pull/19), thanks [@MyLovePoppet](https://github.com/MyLovePoppet)): every `exec_command` timeout reports `timedOut`. With `onTimeout: "abort"` or the new **Abort on exec timeout** setting (Settings → MCP → Command execution), Ctrl+C is sent in shell-like modes (bash/zsh/sh/fish, PowerShell, cmd, templates, OSC 133) and the result reports `abortedOnTimeout`; raw mode is never interrupted. MCP client cancellation (`notifications/cancelled`) stops the wait at once and follows the same choice. `abort_command` reports failure when Ctrl+C cannot be sent.
+
+### 🎨 Changed
+- **Abort on exec timeout is off by default.** PR #19 proposed on by default; a command that outlives a short timeout (package install, build) keeps running unless the call or the setting asks for Ctrl+C.
 
 ## [1.9.0-rc.2] - 2026-12-01
 

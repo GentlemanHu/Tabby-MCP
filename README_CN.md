@@ -295,7 +295,7 @@ npm run build
 | SFTP 启用 | 启用 SFTP 工具 | true |
 | 环境探测 | 暴露 `get_session_environment` | false |
 | 命令执行 | 按标签页/配置设置 `exec_command` 规则：模式、包装模板、提示符正则、回车键、静默时长 | 无（自动） |
-| 超时自动中止 | `exec_command` 超时时向类 shell 会话发送 Ctrl+C（原样模式除外）；MCP 客户端取消请求时同样适用 | true |
+| 超时自动中止 | `exec_command` 超时时向类 shell 会话发送 Ctrl+C（原样模式除外）；MCP 客户端取消请求时同样适用 | false |
 | 直连工具 API | 启用兼容端点 `/api/tool/:name`（仅支持手动配置） | false |
 
 点击「批准」或「拒绝」即可处理确认请求。点击遮罩或按 Escape 后，对话框会继续等待选择，两分钟后自动拒绝。
@@ -318,14 +318,14 @@ npm run build
 - **自动模式**下，只有提示符或配置明确显示为 PowerShell、cmd.exe 或 RouterOS 时才会离开 POSIX 驱动；会输出 OSC 133 的非 POSIX shell 使用该标记。
 - 如果 shell 没有打印包装命令的开始标记、提示符却已返回，调用会返回 `wrapperRejected: true`，不再等到超时；之后该提示符下的命令自动改用原样模式。
 - 原样模式遇到 `--More--` 等分页提示会停下并返回 `pagerDetected: true`。提示符特殊时传 `promptPattern`，输出中途会停顿时调大 `idleMs`。
-- 超时时，在类 shell 模式（bash/zsh/sh/fish、PowerShell、cmd、模板、OSC 133）中发送 Ctrl+C，避免终端被占用；结果会带上 `timedOut` 和 `abortedOnTimeout`。原样模式不会被打断。传 `onTimeout: "leave"` 可让命令继续运行。
-- MCP 客户端取消请求（`notifications/cancelled`）时同样会停止等待并发送 Ctrl+C，释放会话。
+- 超时时结果会带上 `timedOut: true`，默认命令继续运行（装包、编译不会被中途打断）。传 `onTimeout: "abort"` 或开启 **超时自动中止**，会在类 shell 模式（bash/zsh/sh/fish、PowerShell、cmd、模板、OSC 133）中发送 Ctrl+C，结果还会带上 `abortedOnTimeout`。原样模式不会被打断。Ctrl+C 停止的是正在运行的程序；对 `a; b` 这种写法，shell 仍可能继续执行 `b`。
+- MCP 客户端取消请求（`notifications/cancelled`）时会立即停止等待，是否发送 Ctrl+C 遵循同一设置。
 - 可在单次调用中用 `shell`、`promptPattern`、`idleMs`、`lineEnding`、`onTimeout` 覆盖。按标签页/配置设置模式、模板、提示符正则、回车键和静默时长的规则在 **设置 → MCP → 命令执行** 中。
 - 开启流式捕获时，只有 POSIX 驱动读取数据流，其他模式读取屏幕内容。
 
 - 自动识别为 cmd.exe、但 PowerShell 在解析阶段就拒绝了这一行时，命令并没有执行，因此会改用 PowerShell 重新发送（`retried: true`），并记住该提示符。自动识别的结果会附带所依据的 `promptLine`。
 
-> ⚠️ 预发布版本。已由用户实测（[Issue #18](https://github.com/GentlemanHu/Tabby-MCP/issues/18)）：通过 Tabby SSH 配置连接的 CMD 和 PowerShell 5.1，以及原样模式下的 RouterOS 7.25.1。OSC 133 和模板尚未在真实系统上测试。
+> 已由用户实测（[Issue #18](https://github.com/GentlemanHu/Tabby-MCP/issues/18)）：通过 Tabby SSH 配置连接的 CMD 和 PowerShell 5.1，以及原样模式下的 RouterOS 7.25.1。OSC 133 和模板尚未在真实系统上测试。
 
 ---
 
@@ -391,10 +391,14 @@ npm run build
 
 ## 📝 更新日志
 
-### 未发布
+### v1.9.0 (2026-12-09)
 
-- `exec_command` 在类 shell 会话中超时时发送 Ctrl+C，避免终端被占用；结果包含 `timedOut` 和 `abortedOnTimeout`。新增 **超时自动中止** 设置（默认开启），单次调用可用 `onTimeout: "leave"` 覆盖。原样模式不会被打断。
-- MCP 客户端取消请求时同样适用。
+1.9.0-rc.1 / rc.2 线的正式版本，同时发布到 [GitHub](https://github.com/GentlemanHu/Tabby-MCP/releases/tag/v1.9.0) 和 npm（`tabby-mcp-server@1.9.0`）。
+
+- `exec_command` 支持 PowerShell、cmd.exe、OSC 133 shell 以及 RouterOS 等设备命令行（[Issue #18](https://github.com/GentlemanHu/Tabby-MCP/issues/18)），详见 [Shell 与设备](#-shell-与设备) 和下方 rc 记录。
+- 超时会返回 `timedOut`。传 `onTimeout: "abort"` 或开启新的 **超时自动中止** 设置（默认关闭）时，在类 shell 模式中发送 Ctrl+C；MCP 客户端取消请求会立即停止等待（[PR #19](https://github.com/GentlemanHu/Tabby-MCP/pull/19)，感谢 [@MyLovePoppet](https://github.com/MyLovePoppet)）。
+- 会话已关闭、无法发送 Ctrl+C 时，`abort_command` 会返回失败。
+- 恢复的标签页、在后台启动恢复的标签页、串口 `quick_connect` 已在 macOS 上运行中的 Tabby 1.0.238 里实测。
 
 ### v1.9.0-rc.2 (2026-12-01) — 预发布
 

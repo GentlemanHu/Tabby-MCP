@@ -1,6 +1,6 @@
 {
   "name": "tabby-mcp-server",
-  "version": "1.9.0-rc.2",
+  "version": "1.9.0",
   "description": "MCP (Model Context Protocol) server plugin for Tabby terminal - Complete terminal control with 37 MCP tools including SFTP file transfer",
   "homepage": "https://github.com/GentlemanHu/Tabby-MCP",
   "repository": {
@@ -42,7 +42,8 @@
   "contributors": [
     "AI Assistant (Claude/Gemini)",
     "Codex",
-    "bytepoem"
+    "bytepoem",
+    "MyLovePoppet"
   ],
   "license": "MIT",
   "peerDependencies": {
