@@ -226,6 +226,19 @@ test('terminal text normalization', () => {
     assert.equal(d.lastNonEmptyLine('a\nb  \n\n  \n'), 'b');
 });
 
+test('timeout interrupt policy', () => {
+    // raw mode is the only one that is never interrupted
+    assert.equal(d.supportsInterrupt('raw'), false);
+    for (const mode of ['bash', 'zsh', 'sh', 'fish', 'powershell', 'cmd', 'template', 'osc133']) {
+        assert.equal(d.supportsInterrupt(mode), true, `${mode} must be interruptible`);
+    }
+
+    assert.equal(d.resolveTimeoutAction(undefined, true), 'abort');
+    assert.equal(d.resolveTimeoutAction(undefined, false), 'leave');
+    assert.equal(d.resolveTimeoutAction('leave', true), 'leave');
+    assert.equal(d.resolveTimeoutAction('abort', false), 'abort');
+});
+
 for (const [name, fn] of tests) {
     fn();
     process.stdout.write(`✓ ${name}\n`);

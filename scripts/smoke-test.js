@@ -199,6 +199,23 @@ function testBridgeSyntax() {
     new vm.Script(read('scripts/stdio-bridge.js'), { filename: 'scripts/stdio-bridge.js' });
 }
 
+function testTimeoutAutoAbort() {
+    const terminal = read('src/tools/terminal.ts');
+    const exec = terminal.slice(terminal.indexOf("name: 'exec_command'"), terminal.indexOf('private resolveExecPlan('));
+    assert.match(exec, /onTimeout: z\.enum\(\['abort', 'leave'\]\)/, 'exec_command must accept an onTimeout override');
+    assert.match(exec, /autoAbortOnTimeout/, 'exec_command must read the global autoAbortOnTimeout setting');
+    assert.match(exec, /context\?\.signal/, 'exec_command must observe the MCP cancellation signal');
+    assert.match(exec, /stopRemoteCommand\(session, plan\.mode/, 'exec_command must stop shell-like commands when the wait ends');
+    assert.match(terminal, /sendCtrlC\(session\)/, 'exec_command must send Ctrl+C when interrupting');
+
+    assert.match(read('src/services/mcpConfigProvider.ts'), /autoAbortOnTimeout: true/, 'Auto-abort must default to on');
+    assert.match(read('src/types/types.ts'), /timedOut\?: boolean/, 'CommandResult must report timedOut');
+    assert.match(read('src/types/types.ts'), /abortedOnTimeout\?: boolean/, 'CommandResult must report abortedOnTimeout');
+
+    const timedOutSites = (terminal.match(/timedOut: true/g) || []).length;
+    assert.equal(timedOutSites, 7, `Every timeout result must set timedOut (found ${timedOutSites})`);
+}
+
 const tests = [
     ['tool count', testToolCount],
     ['non-blocking dialogs', testNoBlockingBrowserDialogs],
@@ -210,6 +227,7 @@ const tests = [
     ['restored tabs and quick connect', testRestoredTabsAndQuickConnect],
     ['translation parity', testTranslations],
     ['pinned MCP SDK', testPinnedSdkAndLockfile],
+    ['timeout auto-abort', testTimeoutAutoAbort],
     ['stdio bridge syntax', testBridgeSyntax]
 ];
 

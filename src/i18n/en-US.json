@@ -182,6 +182,8 @@
     "mcp.exec.lineEnding.auto": "Enter: auto",
     "mcp.exec.promptPattern": "Prompt regex (optional)",
     "mcp.exec.idleMs": "Idle ms",
+    "mcp.exec.autoAbortOnTimeout": "Send Ctrl+C when a command times out",
+    "mcp.exec.autoAbortOnTimeout.desc": "When exec_command times out, send Ctrl+C in shell-like sessions (bash/zsh/sh/fish, PowerShell, cmd, templates, OSC 133) so the terminal is not left blocked. Raw mode is never interrupted. A call can override this with onTimeout: \"leave\". Also applies when the MCP client cancels the request.",
     "mcp.exec.add": "Add rule",
     "mcp.exec.remove": "Remove"
 }

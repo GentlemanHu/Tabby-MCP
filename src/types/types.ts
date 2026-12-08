@@ -47,6 +47,12 @@ export interface CommandResult {
     pagerDetected?: boolean;
     /** cmd.exe wrapper was rejected by the PowerShell parser and the command was re-sent as PowerShell */
     retried?: boolean;
+    /** The wait ended because the server-side timeout elapsed */
+    timedOut?: boolean;
+    /** Ctrl+C was sent to a shell-like session after the timeout */
+    abortedOnTimeout?: boolean;
+    /** The wait was stopped by abort_command or MCP client cancellation */
+    aborted?: boolean;
     hint?: string;
 }
 
@@ -120,6 +126,8 @@ export interface McpConfig {
     };
     /** exec_command rules per tab/profile (Issue #18) */
     execRules?: ExecRule[];
+    /** Send Ctrl+C when exec_command times out in shell-like modes (default true) */
+    autoAbortOnTimeout?: boolean;
     useStreamCapture?: boolean; // Experimental mode to fix output truncation
     /** Internal loopback handover secret; generated lazily and never exposed by MCP endpoints */
     serverControlToken?: string;
