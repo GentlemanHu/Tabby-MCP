@@ -13,6 +13,8 @@
     "mcp.config.bindAddress": "监听地址",
     "mcp.config.bindAddress.desc": "127.0.0.1 仅本机。WSL 或其他网卡上的客户端需要连接时用 0.0.0.0。修改后会重启服务器。",
     "mcp.config.bindAddress.warn": "请只在可信网络上使用 0.0.0.0，并开启 API key 鉴权，否则无法连接。",
+    "mcp.config.allowedHostnames": "允许的域名",
+    "mcp.config.allowedHostnames.desc": "额外允许通过 Host/Origin 校验的域名，用逗号分隔（不区分大小写）。本机回环与 IP 字面量规则保持不变。",
     "mcp.config.restart.confirm": "端口或监听地址已改变。现在重启服务器以绑定新地址？现有客户端需要重新连接。",
     "mcp.update.available": "可更新到 {version}",
     "mcp.update.current": "当前版本：{version}。安装走 Tabby 自带的插件管理器。",

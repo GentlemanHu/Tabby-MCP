@@ -13,6 +13,8 @@
     "mcp.config.bindAddress": "Listen address",
     "mcp.config.bindAddress.desc": "127.0.0.1 is this machine only. Use 0.0.0.0 when a client in WSL or on another interface must connect. Changing this restarts the server.",
     "mcp.config.bindAddress.warn": "Use 0.0.0.0 only on a trusted network. Enable API key authentication or clients cannot connect.",
+    "mcp.config.allowedHostnames": "Allowed hostnames",
+    "mcp.config.allowedHostnames.desc": "Additional Host/Origin hostnames accepted by DNS-rebinding protection, comma separated (case-insensitive). Loopback and IP literal rules still apply.",
     "mcp.config.restart.confirm": "The port or listen address changed. Restart the server now so it binds to the new endpoint? Existing clients will need to reconnect.",
     "mcp.update.available": "Update {version} is available",
     "mcp.update.current": "Installed version: {version}. This uses Tabby's plugin installer.",
