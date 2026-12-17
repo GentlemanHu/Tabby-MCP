@@ -78,6 +78,12 @@ import {
         <small class="form-text text-warning" *ngIf="isWideBind()">{{ t('mcp.config.bindAddress.warn') }}</small>
       </div>
       <div class="form-group">
+        <label>{{ t('mcp.config.allowedHostnames') }}</label>
+        <input type="text" class="form-control" [(ngModel)]="allowedHostnamesText"
+               placeholder="example.com, my-host.local" (change)="saveAllowedHostnames()">
+        <small class="form-text text-muted">{{ t('mcp.config.allowedHostnames.desc') }}</small>
+      </div>
+      <div class="form-group">
         <label>{{ t('mcp.auth.title') }}</label>
         <div class="checkbox">
           <label>
@@ -909,6 +915,7 @@ export class McpSettingsTabComponent implements OnInit, OnDestroy {
   private lastSftpEnabled = true;
   private lastPort = 3001;
   private lastBindAddress = '127.0.0.1';
+  allowedHostnamesText = '';
   execRules: ExecRule[] = [];
   readonly ruleModes = RULE_MODES;
   readonly lineEndings = LINE_ENDINGS;
@@ -1020,6 +1027,10 @@ export class McpSettingsTabComponent implements OnInit, OnDestroy {
     if (!this.config.store.mcp.bindAddress) {
       this.config.store.mcp.bindAddress = '127.0.0.1';
     }
+    if (!Array.isArray(this.config.store.mcp.allowedHostnames)) {
+      this.config.store.mcp.allowedHostnames = [];
+    }
+    this.allowedHostnamesText = this.config.store.mcp.allowedHostnames.join(', ');
 
     this.lastEnvironmentDetectionEnabled = this.config.store.mcp.environmentDetection.enabled === true;
     this.lastSftpEnabled = this.config.store.mcp.sftp.enabled !== false;
@@ -1106,6 +1117,16 @@ export class McpSettingsTabComponent implements OnInit, OnDestroy {
   isWideBind(): boolean {
     const bindAddress = this.config.store.mcp?.bindAddress || '127.0.0.1';
     return bindAddress !== '127.0.0.1';
+  }
+
+  saveAllowedHostnames(): void {
+    const hostnames = (this.allowedHostnamesText || '')
+      .split(/[,\s]+/)
+      .map(entry => entry.trim())
+      .filter(entry => entry.length > 0);
+    this.config.store.mcp.allowedHostnames = hostnames;
+    this.allowedHostnamesText = hostnames.join(', ');
+    void this.saveConfig();
   }
 
   async checkForUpdate(): Promise<void> {
@@ -1239,6 +1260,9 @@ export class McpSettingsTabComponent implements OnInit, OnDestroy {
 
   async saveConfig(): Promise<void> {
     this.config.store.mcp.bindAddress = this.mcpService.getBindAddress();
+    if (!Array.isArray(this.config.store.mcp.allowedHostnames)) {
+      this.config.store.mcp.allowedHostnames = [];
+    }
     const environmentDetectionEnabled = this.config.store.mcp?.environmentDetection?.enabled === true;
     const sftpEnabled = this.config.store.mcp?.sftp?.enabled !== false;
     const endpointChanged =

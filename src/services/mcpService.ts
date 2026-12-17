@@ -13,10 +13,11 @@ import { McpApiKey, ToolCategory, McpTool } from '../types/types';
 import { randomUUID } from 'crypto';
 import { PLUGIN_VERSION } from '../version';
 import { generateMcpApiKey, matchesMcpApiKey } from './mcpAuthentication.service';
+import { restoreJsonRpcResponseIds, transformJsonRpcRequestIds } from '../utils/jsonRpcId';
 
 /**
  * MCP Server Service - Core MCP server with Streamable HTTP and SSE transport
- * 
+ *
  * Supports both:
  * - Streamable HTTP (new, recommended): Single /mcp endpoint
  * - Legacy SSE: GET /sse + POST /messages (backwards compatible)
@@ -164,7 +165,31 @@ export class McpService {
         this.app = express();
 
         // Parse JSON for all routes
-        this.app.use(express.json());
+        this.app.use(express.json({
+            verify: (req: any, _res, buf) => {
+                if (buf && buf.length) {
+                    req.rawBodyText = buf.toString('utf8');
+                }
+            }
+        }));
+        this.app.use((req, res, next) => {
+            this.installJsonRpcIdResponseRewriter(res);
+            next();
+        });
+        this.app.use((req, res, next) => {
+            const rawBody = (req as any).rawBodyText;
+            if (typeof rawBody === 'string' && rawBody.length) {
+                const transformed = transformJsonRpcRequestIds(rawBody);
+                if (transformed.changed) {
+                    try {
+                        req.body = JSON.parse(transformed.text);
+                    } catch {
+                        // Keep the body parsed by express.json if rewriting failed.
+                    }
+                }
+            }
+            next();
+        });
         this.app.use((req, res, next) => {
             if (this.checkHost(req, res)) {
                 next();
@@ -501,6 +526,87 @@ export class McpService {
 
     }
 
+    private installJsonRpcIdResponseRewriter(res: Response): void {
+        const rewriteChunk = (chunk: any, encoding?: BufferEncoding): any => {
+            if (typeof chunk === 'string') {
+                return restoreJsonRpcResponseIds(chunk);
+            }
+            if (Buffer.isBuffer(chunk) || chunk instanceof Uint8Array) {
+                const text = Buffer.from(chunk).toString(encoding || 'utf8');
+                const rewritten = restoreJsonRpcResponseIds(text);
+                return rewritten === text ? chunk : Buffer.from(rewritten, encoding || 'utf8');
+            }
+            return chunk;
+        };
+        const byteLength = (chunk: any, encoding?: BufferEncoding): number | undefined => {
+            if (typeof chunk === 'string') {
+                return Buffer.byteLength(chunk, encoding || 'utf8');
+            }
+            if (Buffer.isBuffer(chunk) || chunk instanceof Uint8Array) {
+                return chunk.byteLength;
+            }
+            return undefined;
+        };
+        const adjustContentLength = (original: any, rewritten: any, encoding?: BufferEncoding): void => {
+            if (res.headersSent) {
+                return;
+            }
+            const header = res.getHeader('content-length');
+            if (header === undefined) {
+                return;
+            }
+            const originalLength = byteLength(original, encoding);
+            const rewrittenLength = byteLength(rewritten, encoding);
+            if (originalLength !== undefined && rewrittenLength !== undefined &&
+                String(header) === String(originalLength)) {
+                res.setHeader('Content-Length', String(rewrittenLength));
+            }
+        };
+
+        const originalWrite = res.write.bind(res);
+        const originalEnd = res.end.bind(res);
+
+        (res as any).write = (chunk: any, encoding?: any, callback?: any) => {
+            if (typeof encoding === 'function') {
+                callback = encoding;
+                encoding = undefined;
+            }
+            const rewritten = rewriteChunk(chunk, encoding);
+            if (rewritten !== chunk) {
+                adjustContentLength(chunk, rewritten, encoding);
+            }
+            if (callback) {
+                return originalWrite(rewritten, encoding, callback);
+            }
+            return encoding ? originalWrite(rewritten, encoding) : originalWrite(rewritten);
+        };
+
+        (res as any).end = (chunk?: any, encoding?: any, callback?: any) => {
+            if (typeof chunk === 'function') {
+                callback = chunk;
+                chunk = undefined;
+                encoding = undefined;
+            } else if (typeof encoding === 'function') {
+                callback = encoding;
+                encoding = undefined;
+            }
+            const rewritten = chunk === undefined ? chunk : rewriteChunk(chunk, encoding);
+            if (chunk !== undefined && rewritten !== chunk) {
+                adjustContentLength(chunk, rewritten, encoding);
+            }
+            if (callback) {
+                if (chunk === undefined) {
+                    return originalEnd(callback);
+                }
+                return originalEnd(rewritten, encoding, callback);
+            }
+            if (chunk === undefined) {
+                return originalEnd();
+            }
+            return encoding ? originalEnd(rewritten, encoding) : originalEnd(rewritten);
+        };
+    }
+
     public async createApiKey(name: string): Promise<string> {
         const generated = generateMcpApiKey(name);
         const authentication = this.getAuthenticationConfig();
@@ -625,9 +731,19 @@ export class McpService {
     }
 
     private isAllowedHostname(hostname: string): boolean {
-        const normalized = hostname.replace(/^\[|\]$/g, '');
+        const normalized = hostname.replace(/^\[|\]$/g, '').toLowerCase();
         if (normalized === '127.0.0.1' || normalized === 'localhost' || normalized === '::1') {
             return true;
+        }
+        const configuredHostnames = this.config?.store?.mcp?.allowedHostnames;
+        if (Array.isArray(configuredHostnames)) {
+            const allowed = configuredHostnames
+                .filter((entry: unknown): entry is string => typeof entry === 'string')
+                .map((entry: string) => entry.trim().replace(/^\[|\]$/g, '').toLowerCase())
+                .filter((entry: string) => entry.length > 0);
+            if (allowed.includes(normalized)) {
+                return true;
+            }
         }
         const bindAddress = this.getBindAddress();
         if (bindAddress !== '0.0.0.0' && bindAddress !== '127.0.0.1') {
