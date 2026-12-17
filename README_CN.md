@@ -173,9 +173,32 @@ npm run build
 
 ## 🔌 连接 AI 客户端
 
-### Cursor / Windsurf / Cline (Streamable HTTP)
+Tabby MCP 通过 **Streamable HTTP** 在 `http://127.0.0.1:3001/mcp` 提供 MCP 服务，与每个客户端协商 2024-11-05 至 2025-11-25 的协议版本。**设置 → MCP → 概览** 中可以看到地址并复制客户端配置。需要 API key 时，请携带 `Authorization: Bearer <key>`。
 
-添加到 `~/.cursor/mcp.json`：
+可以同时连接多个客户端：每个客户端有独立会话，同一终端的命令依次执行，Tabby 会显示哪个客户端正在使用哪个终端。
+
+### Claude Code
+
+```bash
+claude mcp add --transport http tabby http://127.0.0.1:3001/mcp
+# 使用 API key
+claude mcp add --transport http tabby http://127.0.0.1:3001/mcp --header "Authorization: Bearer <key>"
+```
+
+### Codex CLI
+
+`~/.codex/config.toml`：
+
+```toml
+[mcp_servers.tabby]
+url = "http://127.0.0.1:3001/mcp"
+# 使用 API key（从环境变量读取）：
+# bearer_token_env_var = "TABBY_MCP_API_KEY"
+```
+
+### Cursor / Windsurf / Cline
+
+`~/.cursor/mcp.json`（Windsurf 和 Cline 使用相同的 `mcpServers` 格式）：
 
 ```json
 {
@@ -188,11 +211,62 @@ npm run build
 }
 ```
 
-### 其他客户端
+### VS Code（GitHub Copilot）
+
+`.vscode/mcp.json`：
+
+```json
+{
+  "servers": {
+    "tabby": {
+      "type": "http",
+      "url": "http://127.0.0.1:3001/mcp"
+    }
+  }
+}
+```
+
+### Gemini CLI
+
+`~/.gemini/settings.json`：
+
+```json
+{
+  "mcpServers": {
+    "tabby": {
+      "httpUrl": "http://127.0.0.1:3001/mcp"
+    }
+  }
+}
+```
+
+### STDIO 桥接（Claude Desktop 等只支持 STDIO 的客户端）
+
+`scripts/stdio-bridge.js`（npm 包中自带）把 STDIO 转发到服务器，需要 Node.js。
+
+**Claude Desktop**（`~/Library/Application Support/Claude/claude_desktop_config.json`）：
+
+```json
+{
+  "mcpServers": {
+    "tabby-mcp-server": {
+      "command": "node",
+      "args": ["/path/to/tabby-mcp-server/scripts/stdio-bridge.js"],
+      "env": { "TABBY_MCP_API_KEY": "<key，仅在需要时填写>" }
+    }
+  }
+}
+```
+
+参数：`--port 3001`、`--host 127.0.0.1`、`--api-key <key>`（或环境变量 `TABBY_MCP_API_KEY`）。
+
+> 各客户端的配置格式会随版本变化。如果连接不上，请对照该客户端当前的 MCP 文档；服务器端只需要上面的地址。
+
+### 端点
 
 | 端点 | URL | 协议版本 |
 |------|-----|----------|
-| Streamable HTTP | `http://127.0.0.1:3001/mcp` | 2025-03-26 (推荐) |
+| Streamable HTTP | `http://127.0.0.1:3001/mcp` | 2024-11-05 – 2025-11-25（推荐） |
 | Legacy SSE | `http://127.0.0.1:3001/sse` | 2024-11-05 |
 | 健康检查 | `http://127.0.0.1:3001/health` | - |
 | 服务器信息 | `http://127.0.0.1:3001/info` | - |
@@ -401,16 +475,18 @@ npm run build
 
 ## 📝 更新日志
 
-### v1.10.0-rc.1 (2026-12-17) — 预发布
+### v1.10.0 (2026-12-17)
 
-> ⚠️ **预发布版本，仅发布到 GitHub（不发布到 npm）。** 没有任何设置被重命名或删除，现有配置无需调整。
+同时发布到 [GitHub](https://github.com/GentlemanHu/Tabby-MCP/releases/tag/v1.10.0) 和 npm（`tabby-mcp-server@1.10.0`）。没有任何设置被重命名或删除，现有配置无需调整。
 
 - 设置 → MCP 改为标签页：概览、连接、审批、执行、SFTP、高级和更新日志。设置行使用 Tabby 自带的布局和开关；依赖其他选项的设置在上级关闭时变暗；只有存在风险时才显示警告。
-- 设置中可查看更新日志，包括当前版本到可用更新之间的全部变化。
+- 设置中可查看更新日志（Tabby 为中文时显示中文），包括当前版本到可用更新之间的全部变化；新增 **检查更新** 和 **切换版本**（可安装任意已发布版本，例如回退）。
 - `Host` / `Origin` 检查支持 **允许的主机名**，JSON-RPC id 超过 2^53 时原样返回（[PR #21](https://github.com/GentlemanHu/Tabby-MCP/pull/21)，感谢 [@Ox0400](https://github.com/Ox0400)）。使用这类 id 的取消请求和进度令牌同样可用，携带这类 id 的响应不再被截断。
 - `@modelcontextprotocol/sdk` 升级到 1.32.2。SDK 仍然要求每个服务器实例只连接一个 transport，因此每个 MCP 会话继续使用独立的服务器。
 - 多个 AI 客户端可以安全共用 Tabby（[Issue #22](https://github.com/GentlemanHu/Tabby-MCP/issues/22)）：同一终端一次只运行一条命令（其他调用等待或返回 `busy`）；AI 运行命令时终端显示边框和带「停止」的状态标签；AI 用过或打开的终端有标记；`get_session_list` 返回 `aiActivity`；可选输入锁定和 Dock 角标。
 - 客户端会话不再堆积：空闲 10 分钟的会话会被释放，客户端回来时（包括 Tabby 重启后）自动恢复。
+- 概览列出正在被 AI 客户端使用的终端，点击即可切换过去。
+- 补充 Claude Code、Codex CLI、Cursor、VS Code、Gemini CLI 的连接方式；STDIO 桥接支持 API key（`--api-key` 或 `TABBY_MCP_API_KEY`）。
 
 ### v1.9.0 (2026-12-09)
 

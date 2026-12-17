@@ -7,7 +7,8 @@
  * It acts as a bridge between stdin/stdout and the Tabby MCP SSE server.
  * 
  * Usage:
- *   node stdio-bridge.js [--port 3001] [--host localhost]
+ *   node stdio-bridge.js [--port 3001] [--host localhost] [--api-key <key>]
+ *   (or set TABBY_MCP_API_KEY when the server requires an API key)
  * 
  * For Claude Desktop mcp.json:
  *   {
@@ -32,6 +33,7 @@ function parseArgs() {
     const args = process.argv.slice(2);
     let port = DEFAULT_PORT;
     let host = DEFAULT_HOST;
+    let apiKey = process.env.TABBY_MCP_API_KEY || '';
 
     for (let i = 0; i < args.length; i++) {
         if (args[i] === '--port' && args[i + 1]) {
@@ -40,14 +42,18 @@ function parseArgs() {
         } else if (args[i] === '--host' && args[i + 1]) {
             host = args[i + 1];
             i++;
+        } else if (args[i] === '--api-key' && args[i + 1]) {
+            apiKey = args[i + 1];
+            i++;
         }
     }
 
-    return { port, host };
+    return { port, host, apiKey };
 }
 
 const config = parseArgs();
 const baseUrl = `http://${config.host}:${config.port}`;
+const authHeaders = config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {};
 
 // Session state for SSE connection
 let sessionId = null;
@@ -79,7 +85,8 @@ function httpRequest(method, path, body = null) {
             method: method,
             headers: {
                 'Content-Type': 'application/json',
-                'Accept': 'application/json'
+                'Accept': 'application/json',
+                ...authHeaders
             }
         };
 
@@ -121,7 +128,7 @@ function connectSSE() {
 
         log(`Connecting to SSE: ${url.href}`);
 
-        const req = http.get(url.href, (res) => {
+        const req = http.get(url.href, { headers: { Accept: 'text/event-stream', ...authHeaders } }, (res) => {
             if (res.statusCode !== 200) {
                 res.resume();
                 settled = true;

@@ -62,24 +62,35 @@ export class McpSettingsContext {
         }
     }
 
+    /** Result of the last update check: idle (not checked), checking, latest, available, failed. */
+    updateCheck: 'idle' | 'checking' | 'latest' | 'available' | 'failed' = 'idle';
+
     async checkForUpdate(): Promise<void> {
+        this.updateCheck = 'checking';
         try {
             const info = await this.pluginUpdate.check();
             this.updateAvailable = info.available;
             this.latestVersion = info.latest;
+            this.updateCheck = info.available ? 'available' : 'latest';
         } catch (error) {
+            this.updateCheck = 'failed';
             this.logger.debug('Plugin update check failed:', error);
         }
     }
 
     async installUpdate(): Promise<void> {
-        if (!this.latestVersion || this.updateBusy) {
+        await this.installVersion(this.latestVersion);
+    }
+
+    /** Install any published version (update, or switch back to an earlier one) and restart Tabby. */
+    async installVersion(version: string): Promise<void> {
+        if (!version || this.updateBusy) {
             return;
         }
         const confirmed = await this.ask(
             this.t('mcp.update.install'),
             'tabby-mcp-server',
-            this.t('mcp.update.confirm', { version: this.latestVersion })
+            this.t('mcp.update.confirm', { version })
         );
         if (!confirmed) {
             return;
@@ -87,13 +98,17 @@ export class McpSettingsContext {
         this.updateBusy = true;
         this.updateError = '';
         try {
-            await this.pluginUpdate.install(this.latestVersion);
+            await this.pluginUpdate.install(version);
             this.flash(this.t('mcp.update.restart'));
         } catch (error: any) {
             this.updateError = error?.message || String(error);
         } finally {
             this.updateBusy = false;
         }
+    }
+
+    get locale(): string {
+        return this.i18n.getLocale();
     }
 
     selectSection(section: SettingsSection): void {

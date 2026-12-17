@@ -17,7 +17,7 @@ require.extensions['.ts'] = (module, filename) => {
 };
 
 const {
-    parseChangelog, compareVersions, entriesBetween, renderChangelogMarkdown
+    parseChangelog, parseReadmeChangelog, mergeLocalized, compareVersions, entriesBetween, renderChangelogMarkdown
 } = require(path.join(root, 'src/utils/changelog.ts'));
 
 const tests = [];
@@ -33,6 +33,24 @@ test('the bundled CHANGELOG has an entry for the package version', () => {
     for (const item of entries) {
         assert.match(item.version, /^\d+\.\d+\.\d+(-[\w.]+)?$/, `Unexpected changelog version: ${item.version}`);
     }
+});
+
+test('both READMEs carry notes for the package version (Chinese release notes come from README_CN)', () => {
+    const version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
+    for (const file of ['README.md', 'README_CN.md']) {
+        const entries = parseReadmeChangelog(fs.readFileSync(path.join(root, file), 'utf8'));
+        assert.ok(entries.length > 3, `${file} changelog should parse`);
+        const entry = entries.find(item => item.version === version);
+        assert.ok(entry && entry.body, `${file} needs a "### v${version} (date)" changelog entry`);
+        assert.equal(/(^|\n)-{3,}\s*$/.test(entry.body), false, 'section separators must not leak into notes');
+    }
+});
+
+test('localized notes replace English per version and fall back otherwise', () => {
+    const english = [{ version: '1.2.0', date: 'd', body: 'en 1.2' }, { version: '1.1.0', date: 'd', body: 'en 1.1' }];
+    const zh = parseReadmeChangelog('# x\n## 📝 更新日志\n\n### v1.2.0 (2026-01-02) — 预发布\n\n中文 1.2\n\n---\n\n## 🤝 贡献\n### v9.9.9 (2026-01-01)\nignored');
+    assert.deepEqual(zh.map(e => [e.version, e.body]), [['1.2.0', '中文 1.2']]);
+    assert.deepEqual(mergeLocalized(english, zh).map(e => e.body), ['中文 1.2', 'en 1.1']);
 });
 
 test('version ordering follows semver prereleases', () => {

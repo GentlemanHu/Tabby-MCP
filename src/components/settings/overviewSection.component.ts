@@ -1,6 +1,7 @@
 import { Component, OnDestroy, OnInit } from '@angular/core';
 import { Subscription } from 'rxjs';
-import { McpActivityService } from '../../services/mcpActivity.service';
+import { AppService, SplitTabComponent } from 'tabby-core';
+import { ActivityRow, McpActivityService } from '../../services/mcpActivity.service';
 import { McpSettingsContext } from './settingsContext.service';
 import { SECTION_STYLES } from './settingsStyles';
 
@@ -44,11 +45,12 @@ import { SECTION_STYLES } from './settingsStyles';
 
     <h4 class="group-title">{{ t('mcp.overview.activity') }}</h4>
     <div class="ai-tabs">
-      <div class="ai-tab" *ngFor="let row of rows">
+      <button type="button" class="ai-tab" *ngFor="let row of rows" (click)="show(row)" [title]="t('mcp.overview.showTerminal')">
         <span class="ai-dot" [class.busy]="row.runningForMs !== undefined"></span>
         <span class="ai-title">{{ row.title }}</span>
         <span class="muted">{{ row.client }} · {{ row.tool }} · {{ formatAge(row) }}</span>
-      </div>
+        <span class="go">→</span>
+      </button>
       <div class="muted small" *ngIf="!rows.length">{{ t('mcp.overview.noAiTabs') }}</div>
     </div>
     <div class="row-actions">
@@ -77,7 +79,13 @@ import { SECTION_STYLES } from './settingsStyles';
       background: rgba(0, 0, 0, 0.25); overflow-x: auto;
     }
     .ai-tabs { margin-bottom: 0.75rem; }
-    .ai-tab { display: flex; align-items: center; gap: 0.6rem; padding: 0.3rem 0; }
+    .ai-tab {
+      display: flex; align-items: center; gap: 0.6rem; width: 100%; padding: 0.35rem 0.5rem; margin-left: -0.5rem;
+      border: 0; border-radius: 4px; background: transparent; color: inherit; text-align: left; cursor: pointer;
+    }
+    .ai-tab:hover { background: rgba(128, 128, 128, 0.12); }
+    .ai-tab .go { margin-left: auto; opacity: 0; }
+    .ai-tab:hover .go { opacity: 0.6; }
     .ai-dot { width: 8px; height: 8px; border-radius: 50%; background: rgba(128, 128, 128, 0.6); flex: 0 0 auto; }
     .ai-dot.busy { background: var(--theme-primary, var(--bs-primary, #4a8af4)); }
     .ai-title { max-width: 18rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -89,10 +97,22 @@ import { SECTION_STYLES } from './settingsStyles';
 })
 export class McpOverviewSectionComponent implements OnInit, OnDestroy {
   busy = false;
-  rows: ReturnType<McpActivityService['snapshot']> = [];
+  rows: ActivityRow[] = [];
   private activitySub?: Subscription;
 
-  constructor(public ctx: McpSettingsContext, private activity: McpActivityService) { }
+  constructor(public ctx: McpSettingsContext, private activity: McpActivityService, private app: AppService) { }
+
+  /** Switch to the terminal of an activity row (and its pane inside a split). */
+  show(row: ActivityRow): void {
+    const parent = this.app.getParentTab(row.tab) ?? row.tab;
+    if (!this.app.tabs.includes(parent)) {
+      return;
+    }
+    this.app.selectTab(parent);
+    if (parent instanceof SplitTabComponent && parent !== row.tab) {
+      parent.focus(row.tab);
+    }
+  }
 
   ngOnInit(): void {
     this.rows = this.activity.snapshot();

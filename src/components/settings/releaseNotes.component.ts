@@ -1,7 +1,10 @@
 import { Component, DoCheck, OnInit } from '@angular/core';
 import changelogText from '../../../CHANGELOG.md';
+import readmeCnText from '../../../README_CN.md';
 import { PluginUpdateService } from '../../services/pluginUpdate.service';
-import { ChangelogEntry, compareVersions, entriesBetween, parseChangelog, renderChangelogMarkdown } from '../../utils/changelog';
+import {
+  ChangelogEntry, compareVersions, entriesBetween, mergeLocalized, parseChangelog, parseReadmeChangelog, renderChangelogMarkdown
+} from '../../utils/changelog';
 import { McpSettingsContext } from './settingsContext.service';
 import { SECTION_STYLES } from './settingsStyles';
 
@@ -18,13 +21,43 @@ const EARLIER_LIMIT = 10;
   selector: 'mcp-settings-releases',
   template: `
     <div (click)="onClick($event)">
-      <ng-container *ngIf="ctx.updateAvailable">
-        <div class="group-head">
-          <h4 class="group-title">{{ t('mcp.releases.upcoming', { version: ctx.latestVersion }) }}</h4>
-          <button type="button" class="btn btn-sm btn-primary" (click)="ctx.installUpdate()" [disabled]="ctx.updateBusy">
+      <h4 class="group-title">{{ t('mcp.releases.version') }}</h4>
+      <div class="form-line">
+        <div class="header">
+          <div class="title">v{{ ctx.version }}</div>
+          <div class="description" [ngSwitch]="ctx.updateCheck">
+            <span *ngSwitchCase="'checking'">{{ t('mcp.releases.checking') }}</span>
+            <span *ngSwitchCase="'latest'">{{ t('mcp.releases.upToDate') }}</span>
+            <span *ngSwitchCase="'available'">{{ t('mcp.update.available', { version: ctx.latestVersion }) }}</span>
+            <span *ngSwitchCase="'failed'">{{ t('mcp.releases.checkFailed') }}</span>
+          </div>
+        </div>
+        <div class="row-actions">
+          <button type="button" class="btn btn-primary" *ngIf="ctx.updateAvailable" (click)="ctx.installUpdate()" [disabled]="ctx.updateBusy">
             {{ ctx.updateBusy ? t('mcp.update.installing') : t('mcp.update.install') }}
           </button>
+          <button type="button" class="btn btn-secondary" (click)="checkNow()" [disabled]="ctx.updateCheck === 'checking'">{{ t('mcp.releases.check') }}</button>
         </div>
+      </div>
+      <div class="form-line">
+        <div class="header">
+          <div class="title">{{ t('mcp.releases.switch') }}</div>
+          <div class="description">{{ t('mcp.releases.switch.desc') }}</div>
+        </div>
+        <div class="row-actions switch">
+          <select class="form-control" [(ngModel)]="selectedVersion" [disabled]="!versions.length">
+            <option *ngIf="!versions.length" value="">{{ versionsState === 'failed' ? t('mcp.releases.checkFailed') : t('mcp.releases.loadingVersions') }}</option>
+            <option *ngFor="let version of versions" [value]="version">
+              v{{ version }}{{ version === latestTag ? ' · latest' : '' }}{{ version === ctx.version ? ' · ' + t('mcp.releases.current') : '' }}
+            </option>
+          </select>
+          <button type="button" class="btn btn-secondary" (click)="ctx.installVersion(selectedVersion)"
+                  [disabled]="!selectedVersion || selectedVersion === ctx.version || ctx.updateBusy">{{ t('mcp.releases.installVersion') }}</button>
+        </div>
+      </div>
+
+      <ng-container *ngIf="ctx.updateAvailable">
+        <h4 class="group-title">{{ t('mcp.releases.upcoming', { version: ctx.latestVersion }) }}</h4>
         <div class="muted" *ngIf="upcomingState === 'loading'">{{ t('mcp.releases.loading') }}</div>
         <div class="muted" *ngIf="upcomingState === 'failed'">
           {{ t('mcp.releases.unavailable') }}
@@ -58,9 +91,10 @@ const EARLIER_LIMIT = 10;
     </div>
   `,
   styles: [SECTION_STYLES, `
+    .switch { flex-wrap: nowrap; flex: 0 0 auto; }
+    .switch select.form-control { width: 12rem; }
     .group-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
     .group-head .group-title { margin-bottom: 0.5rem; }
-    .group-head:first-child .group-title { margin-top: 0.5rem; }
     .entry { margin-bottom: 0.75rem; }
     .entry-head { display: flex; align-items: baseline; gap: 0.6rem; margin-bottom: 0.25rem; }
     .earlier { border-bottom: 1px solid rgba(128, 128, 128, 0.15); }
@@ -89,23 +123,27 @@ export class McpReleaseNotesComponent implements OnInit, DoCheck {
   earlier: RenderedEntry[] = [];
   upcoming: RenderedEntry[] = [];
   upcomingState: 'idle' | 'loading' | 'loaded' | 'failed' = 'idle';
+  versions: string[] = [];
+  latestTag = '';
+  selectedVersion = '';
+  versionsState: 'idle' | 'loading' | 'loaded' | 'failed' = 'idle';
   expanded = '';
   private requestedFor = '';
+  private renderedLocale = '';
 
   constructor(public ctx: McpSettingsContext, private pluginUpdate: PluginUpdateService) { }
 
   ngOnInit(): void {
-    const entries = parseChangelog(changelogText);
-    const current = entries.find(entry => compareVersions(entry.version, this.ctx.version) === 0);
-    this.installed = current && this.render(current);
-    this.earlier = entries
-      .filter(entry => compareVersions(entry.version, this.ctx.version) < 0)
-      .slice(0, EARLIER_LIMIT)
-      .map(entry => this.render(entry));
+    this.renderLocal();
+    void this.loadVersions();
   }
 
   ngDoCheck(): void {
-    // The update check finishes after this view is created; load notes once it reports a version.
+    // Re-render when Tabby's language changes; load update notes once the check reports a version.
+    if (this.renderedLocale !== this.ctx.locale) {
+      this.renderLocal();
+      this.requestedFor = '';
+    }
     if (this.ctx.updateAvailable && this.ctx.latestVersion && this.requestedFor !== this.ctx.latestVersion) {
       this.requestedFor = this.ctx.latestVersion;
       void this.loadUpcoming(this.ctx.latestVersion);
@@ -124,6 +162,30 @@ export class McpReleaseNotesComponent implements OnInit, DoCheck {
     this.expanded = this.expanded === version ? '' : version;
   }
 
+  async checkNow(): Promise<void> {
+    await this.ctx.checkForUpdate();
+    this.versionsState = 'idle';
+    await this.loadVersions();
+  }
+
+  async loadVersions(): Promise<void> {
+    if (this.versionsState === 'loading' || this.versionsState === 'loaded') {
+      return;
+    }
+    this.versionsState = 'loading';
+    try {
+      const { versions, latest } = await this.pluginUpdate.listVersions();
+      this.versions = versions;
+      this.latestTag = latest;
+      if (!this.selectedVersion || !versions.includes(this.selectedVersion)) {
+        this.selectedVersion = versions.includes(this.ctx.version) ? this.ctx.version : (latest || versions[0] || '');
+      }
+      this.versionsState = 'loaded';
+    } catch {
+      this.versionsState = 'failed';
+    }
+  }
+
   /** Links in rendered notes open in the system browser, never inside Tabby. */
   onClick(event: MouseEvent): void {
     const anchor = (event.target as HTMLElement | null)?.closest?.('a');
@@ -137,11 +199,34 @@ export class McpReleaseNotesComponent implements OnInit, DoCheck {
     }
   }
 
+  private get chinese(): boolean {
+    return /^zh/i.test(this.ctx.locale || '');
+  }
+
+  /** CHANGELOG.md, with the Chinese notes from README_CN.md when Tabby runs in Chinese. */
+  private localize(english: ChangelogEntry[], readmeCn?: string): ChangelogEntry[] {
+    return this.chinese ? mergeLocalized(english, parseReadmeChangelog(readmeCn || '')) : english;
+  }
+
+  private renderLocal(): void {
+    this.renderedLocale = this.ctx.locale;
+    const entries = this.localize(parseChangelog(changelogText), readmeCnText);
+    const current = entries.find(entry => compareVersions(entry.version, this.ctx.version) === 0);
+    this.installed = current && this.render(current);
+    this.earlier = entries
+      .filter(entry => compareVersions(entry.version, this.ctx.version) < 0)
+      .slice(0, EARLIER_LIMIT)
+      .map(entry => this.render(entry));
+  }
+
   private async loadUpcoming(latest: string): Promise<void> {
     this.upcomingState = 'loading';
     try {
-      const text = await this.pluginUpdate.fetchChangelog(latest);
-      this.upcoming = entriesBetween(parseChangelog(text), this.ctx.version, latest).map(entry => this.render(entry));
+      const english = parseChangelog(await this.pluginUpdate.fetchChangelog(latest));
+      const readmeCn = this.chinese
+        ? await this.pluginUpdate.fetchChangelog(latest, 'README_CN.md').catch(() => '')
+        : '';
+      this.upcoming = entriesBetween(this.localize(english, readmeCn), this.ctx.version, latest).map(entry => this.render(entry));
       this.upcomingState = this.upcoming.length ? 'loaded' : 'failed';
     } catch {
       this.upcoming = [];

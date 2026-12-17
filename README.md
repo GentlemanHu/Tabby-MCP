@@ -175,9 +175,32 @@ npm run build
 
 ## 🔌 Connecting AI Clients
 
-### Streamable HTTP Mode (Cursor / Windsurf / Cline)
+Tabby MCP serves MCP over **Streamable HTTP** at `http://127.0.0.1:3001/mcp` and negotiates protocol versions 2024-11-05 through 2025-11-25 with each client. **Settings → MCP → Overview** shows the URL and a client configuration to copy. When an API key is required, send `Authorization: Bearer <key>`.
 
-Add to `~/.cursor/mcp.json`:
+Several clients can be connected at the same time: each gets its own session, commands in one terminal run one at a time, and Tabby shows which client is using which terminal.
+
+### Claude Code
+
+```bash
+claude mcp add --transport http tabby http://127.0.0.1:3001/mcp
+# with an API key
+claude mcp add --transport http tabby http://127.0.0.1:3001/mcp --header "Authorization: Bearer <key>"
+```
+
+### Codex CLI
+
+`~/.codex/config.toml`:
+
+```toml
+[mcp_servers.tabby]
+url = "http://127.0.0.1:3001/mcp"
+# with an API key, read from an environment variable:
+# bearer_token_env_var = "TABBY_MCP_API_KEY"
+```
+
+### Cursor / Windsurf / Cline
+
+`~/.cursor/mcp.json` (Windsurf and Cline use the same `mcpServers` shape):
 
 ```json
 {
@@ -190,9 +213,38 @@ Add to `~/.cursor/mcp.json`:
 }
 ```
 
-### STDIO Mode (Claude Desktop / VS Code)
+### VS Code (GitHub Copilot)
 
-For clients that don't support SSE, use the STDIO bridge:
+`.vscode/mcp.json`:
+
+```json
+{
+  "servers": {
+    "tabby": {
+      "type": "http",
+      "url": "http://127.0.0.1:3001/mcp"
+    }
+  }
+}
+```
+
+### Gemini CLI
+
+`~/.gemini/settings.json`:
+
+```json
+{
+  "mcpServers": {
+    "tabby": {
+      "httpUrl": "http://127.0.0.1:3001/mcp"
+    }
+  }
+}
+```
+
+### STDIO bridge (Claude Desktop and other STDIO-only clients)
+
+`scripts/stdio-bridge.js` (included in the npm package) relays STDIO to the server. It needs Node.js.
 
 **Claude Desktop** (`~/Library/Application Support/Claude/claude_desktop_config.json`):
 
@@ -201,36 +253,22 @@ For clients that don't support SSE, use the STDIO bridge:
   "mcpServers": {
     "tabby-mcp-server": {
       "command": "node",
-      "args": ["/path/to/Tabby-MCP/scripts/stdio-bridge.js"]
+      "args": ["/path/to/tabby-mcp-server/scripts/stdio-bridge.js"],
+      "env": { "TABBY_MCP_API_KEY": "<key, only when required>" }
     }
   }
 }
 ```
 
-**VS Code / Other IDEs:**
+Options: `--port 3001`, `--host 127.0.0.1`, `--api-key <key>` (or the `TABBY_MCP_API_KEY` environment variable).
 
-```json
-{
-  "mcp": {
-    "servers": {
-      "tabby-mcp-server": {
-        "type": "stdio",
-        "command": "node",
-        "args": ["scripts/stdio-bridge.js"],
-        "cwd": "/path/to/Tabby-MCP"
-      }
-    }
-  }
-}
-```
-
-> **Note**: STDIO mode requires Node.js installed. The bridge script connects to the SSE server running in Tabby.
+> Client configuration formats change between client versions. If a client does not connect, compare with its current MCP documentation; the server side only needs the URL above.
 
 ### Endpoints
 
 | Endpoint | URL | Protocol |
 |----------|-----|----------|
-| Streamable HTTP | `http://127.0.0.1:3001/mcp` | 2025-03-26 (recommended) |
+| Streamable HTTP | `http://127.0.0.1:3001/mcp` | 2024-11-05 – 2025-11-25 (recommended) |
 | Legacy SSE | `http://127.0.0.1:3001/sse` | 2024-11-05 |
 | Health | `http://127.0.0.1:3001/health` | - |
 | Info | `http://127.0.0.1:3001/info` | - |
@@ -439,16 +477,18 @@ This project builds upon the work of [tabby-mcp-server](https://github.com/thuan
 
 ## 📝 Changelog
 
-### v1.10.0-rc.1 (2026-12-17) — prerelease
+### v1.10.0 (2026-12-17)
 
-> ⚠️ **Prerelease, published to GitHub only (not on npm).** No setting was renamed or removed; existing configurations keep working.
+Published to [GitHub](https://github.com/GentlemanHu/Tabby-MCP/releases/tag/v1.10.0) and npm (`tabby-mcp-server@1.10.0`). No setting was renamed or removed; existing configurations keep working.
 
 - Settings → MCP redesigned into tabs: Overview, Connection, Approvals, Execution, SFTP, Advanced and Release notes. Rows use Tabby's own layout and switches; dependent options are dimmed while their parent is off; warnings appear only in risky states.
-- Release notes in settings, including everything between the installed version and an available update.
+- Release notes in settings, in Chinese when Tabby runs in Chinese, including everything between the installed version and an available update. **Check for updates** and **Switch version** (install any published version, e.g. to go back).
 - **Allowed hostnames** for `Host` / `Origin` checks, and exact JSON-RPC ids above 2^53 ([PR #21](https://github.com/GentlemanHu/Tabby-MCP/pull/21), thanks [@Ox0400](https://github.com/Ox0400)). Cancellation and progress tokens with such ids work too, and responses carrying them are no longer truncated.
 - `@modelcontextprotocol/sdk` 1.32.2. Each MCP session keeps its own server, because the SDK accepts one transport per server instance.
 - Several AI clients can share Tabby ([Issue #22](https://github.com/GentlemanHu/Tabby-MCP/issues/22)): one command at a time per terminal (others wait or get `busy`), a frame and status chip with **Stop** while an AI command runs, markers for terminals AI used or opened, `aiActivity` in `get_session_list`, an optional input lock and a Dock badge.
 - Client sessions no longer pile up: idle sessions are released after 10 minutes and resumed transparently when the client returns, also after a Tabby restart.
+- The overview lists the terminals AI clients are using; click one to switch to it.
+- Client setup for Claude Code, Codex CLI, Cursor, VS Code and Gemini CLI; the STDIO bridge accepts an API key (`--api-key` or `TABBY_MCP_API_KEY`).
 
 ### v1.9.0 (2026-12-09)
 

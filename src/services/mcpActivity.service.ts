@@ -28,6 +28,16 @@ export type AcquireResult =
     | { ok: true; lease: ActivityLease; waitedMs: number }
     | { ok: false; busy: BusyDescription; cancelled?: boolean };
 
+export interface ActivityRow {
+    /** The terminal (pane) the row is about */
+    tab: any;
+    title: string;
+    client: string;
+    tool: string;
+    runningForMs?: number;
+    lastUsedMsAgo?: number;
+}
+
 export interface BusyDescription {
     client: string;
     tool: string;
@@ -220,15 +230,15 @@ export class McpActivityService {
     }
 
     /** Tabs currently used by AI clients, for the settings overview. */
-    snapshot(): Array<{ title: string; client: string; tool: string; runningForMs?: number; lastUsedMsAgo?: number }> {
+    snapshot(): ActivityRow[] {
         const now = Date.now();
-        const rows: Array<{ title: string; client: string; tool: string; runningForMs?: number; lastUsedMsAgo?: number }> = [];
+        const rows: ActivityRow[] = [];
         for (const [tab, state] of this.states) {
             const title = String(tab?.customTitle || tab?.title || '');
             if (state.holder) {
-                rows.push({ title, client: state.holder.client.name, tool: state.holder.tool, runningForMs: now - state.holder.since });
+                rows.push({ tab, title, client: state.holder.client.name, tool: state.holder.tool, runningForMs: now - state.holder.since });
             } else if (state.lastUsed && now - state.lastUsed.at < this.settings.recentSeconds * 1000) {
-                rows.push({ title, client: state.lastUsed.client.name, tool: state.lastUsed.tool, lastUsedMsAgo: now - state.lastUsed.at });
+                rows.push({ tab, title, client: state.lastUsed.client.name, tool: state.lastUsed.tool, lastUsedMsAgo: now - state.lastUsed.at });
             }
         }
         return rows;

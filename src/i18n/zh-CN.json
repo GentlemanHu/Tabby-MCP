@@ -200,5 +200,16 @@
     "mcp.common.min": "分钟",
     "mcp.overview.noAiTabs": "当前没有终端被 AI 客户端使用。",
     "mcp.overview.ago": "{time} 前",
-    "mcp.monitor.resumed": "已恢复"
+    "mcp.monitor.resumed": "已恢复",
+    "mcp.releases.version": "版本",
+    "mcp.releases.check": "检查更新",
+    "mcp.releases.checking": "正在检查…",
+    "mcp.releases.upToDate": "已是最新版本",
+    "mcp.releases.checkFailed": "无法连接 npm",
+    "mcp.releases.switch": "切换版本",
+    "mcp.releases.switch.desc": "安装其他已发布的版本，例如回退到旧版本。安装后需重启 Tabby。",
+    "mcp.releases.loadingVersions": "正在加载版本…",
+    "mcp.releases.current": "当前",
+    "mcp.releases.installVersion": "安装",
+    "mcp.overview.showTerminal": "切换到此终端"
 }

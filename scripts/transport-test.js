@@ -309,6 +309,49 @@ async function main() {
         assert.equal(bad.status, 404, bad.text);
     });
 
+    test('STDIO bridge works, also with an API key', async () => {
+        const { spawn } = require('child_process');
+        const runBridge = async (extraArgs, env) => {
+            const child = spawn(process.execPath, [path.join(root, 'scripts/stdio-bridge.js'), '--port', String(port), ...extraArgs],
+                { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
+            const lines = [];
+            let buffer = '';
+            child.stdout.on('data', chunk => {
+                buffer += chunk;
+                let index;
+                while ((index = buffer.indexOf('\n')) >= 0) {
+                    lines.push(buffer.slice(0, index));
+                    buffer = buffer.slice(index + 1);
+                }
+            });
+            const request = async (message) => {
+                const before = lines.length;
+                child.stdin.write(JSON.stringify(message) + '\n');
+                const start = Date.now();
+                while (lines.length === before && Date.now() - start < 8000) await sleep(20);
+                return lines[before] ? JSON.parse(lines[before]) : undefined;
+            };
+            try {
+                const init = await request({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'bridge-test', version: '0' } } });
+                assert.ok(init && init.result, `initialize via bridge: ${JSON.stringify(init)}`);
+                child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+                const call = await request({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'echo', arguments: { text: 'bridge' } } });
+                assert.equal(call?.result?.content?.[0]?.text, 'echo:bridge');
+            } finally {
+                child.kill();
+            }
+        };
+        await runBridge([], {});
+        const secret = await service.createApiKey('bridge');
+        config.store.mcp.authentication.enabled = true;
+        try {
+            await runBridge([], { TABBY_MCP_API_KEY: secret });
+            await runBridge(['--api-key', secret], { TABBY_MCP_API_KEY: '' });
+        } finally {
+            config.store.mcp.authentication.enabled = false;
+        }
+    });
+
     test('API key authentication', async () => {
         const secret = await service.createApiKey('test');
         config.store.mcp.authentication.enabled = true;

@@ -37,6 +37,56 @@ export function parseChangelog(text: string): ChangelogEntry[] {
     return entries;
 }
 
+const README_SECTION = /^## .*(更新日志|Changelog)\s*$/;
+const README_ENTRY = /^### v?(\d+\.\d+\.\d+[\w.-]*)\s*\(([\d-]+)\)/;
+
+/**
+ * Changelog entries of a README ("## 📝 更新日志" / "## 📝 Changelog" with
+ * "### v1.9.0 (2026-12-09)" headings). README_CN.md carries the Chinese notes.
+ */
+export function parseReadmeChangelog(text: string): ChangelogEntry[] {
+    const entries: ChangelogEntry[] = [];
+    let inSection = false;
+    let current: ChangelogEntry | null = null;
+    let lines: string[] = [];
+    const flush = () => {
+        if (current) {
+            current.body = lines.join('\n').trim().replace(/(^|\n)-{3,}\s*$/, '').trim();
+            entries.push(current);
+            current = null;
+        }
+    };
+    for (const line of (text || '').split(/\r?\n/)) {
+        if (/^## /.test(line)) {
+            flush();
+            inSection = README_SECTION.test(line);
+            continue;
+        }
+        if (!inSection) {
+            continue;
+        }
+        const match = README_ENTRY.exec(line);
+        if (match) {
+            flush();
+            current = { version: match[1], date: match[2], body: '' };
+            lines = [];
+        } else if (current) {
+            lines.push(line);
+        }
+    }
+    flush();
+    return entries;
+}
+
+/** Prefer localized entries, falling back to the English changelog per version. */
+export function mergeLocalized(english: ChangelogEntry[], localized: ChangelogEntry[]): ChangelogEntry[] {
+    const byVersion = new Map(localized.map(entry => [entry.version, entry]));
+    return english.map(entry => {
+        const local = byVersion.get(entry.version);
+        return local && local.body ? { ...entry, body: local.body } : entry;
+    });
+}
+
 interface ParsedVersion {
     numbers: number[];
     pre: string[];

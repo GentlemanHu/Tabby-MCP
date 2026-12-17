@@ -2,9 +2,11 @@
 
 All notable changes to Tabby-MCP will be documented in this file.
 
-## [1.10.0-rc.1] - 2026-12-17
+## [1.10.0] - 2026-12-17
 
-> ⚠️ **Prerelease.** Published to GitHub only, not to npm. No setting was renamed or removed: existing configurations keep working without changes.
+Published to GitHub and npm. No setting was renamed or removed: existing configurations keep working without changes.
+
+Protocol: Streamable HTTP negotiates MCP 2024-11-05 through 2025-11-25 (`@modelcontextprotocol/sdk` 1.32.2, the 1.x line). The stateless 2026-07-28 revision comes with the 2.x SDK packages; clients that support both eras keep working with this server, clients that speak only 2026-07-28 do not yet.
 
 ### 🎨 Changed
 - **Settings → MCP redesigned.** One tab per topic instead of a single long page: **Overview** (server state, start/stop, endpoints with copy buttons, client configuration, connection and transfer monitors), **Connection** (port, listen address, allowed hostnames, start on launch, API keys with creation date and last use), **Approvals**, **Execution** (background execution, terminal focus, restored tabs, timeout abort, rules per tab, environment detection, stream capture), **SFTP**, **Advanced** (session tracking, timing, logging) and **Release notes**. Rows use Tabby's own layout and switches. Options that depend on another one stay visible and are dimmed while it is off. Warnings appear only in risky states. The last opened tab is remembered.
@@ -20,6 +22,10 @@ All notable changes to Tabby-MCP will be documented in this file.
   - Optional: ignore your own typing and pastes in a terminal while an AI command runs there (**Let me type** on the chip unlocks it at once). Off by default.
   - The number of busy terminals on the Dock icon (macOS) or launcher icon (Linux, where supported).
   - All of it in Settings → MCP → Execution → AI activity; the overview lists the terminals AI clients are using.
+- **Check for updates** and **Switch version** in Settings → MCP → Release notes: install any version published on npm (for example to go back to an earlier one) through Tabby's plugin installer.
+- Release notes are shown in Chinese when Tabby runs in Chinese (from `README_CN.md`; English for versions without Chinese notes).
+- The overview's activity list switches to a terminal when clicked.
+- README: setup for Claude Code, Codex CLI, Cursor/Windsurf/Cline, VS Code and Gemini CLI. The STDIO bridge accepts an API key (`--api-key` or `TABBY_MCP_API_KEY`).
 - **Release notes** in settings: the notes of the installed version and earlier versions, and, when an update is available, everything between the installed and the new version, read from the release's `CHANGELOG.md` on GitHub. Links open in the system browser.
 - **Allowed hostnames** ([PR #21](https://github.com/GentlemanHu/Tabby-MCP/pull/21), thanks [@Ox0400](https://github.com/Ox0400)): extra DNS names accepted in `Host` and `Origin` headers, for example behind a reverse proxy (Settings → MCP → Connection, empty by default). Loopback and IP literals are accepted as before. Settings warn when names are listed and no API key is required.
 

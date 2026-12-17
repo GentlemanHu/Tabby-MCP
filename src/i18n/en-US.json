@@ -200,5 +200,16 @@
     "mcp.common.min": "min",
     "mcp.overview.noAiTabs": "No terminal is in use by an AI client.",
     "mcp.overview.ago": "{time} ago",
-    "mcp.monitor.resumed": "resumed"
+    "mcp.monitor.resumed": "resumed",
+    "mcp.releases.version": "Version",
+    "mcp.releases.check": "Check for updates",
+    "mcp.releases.checking": "Checking…",
+    "mcp.releases.upToDate": "Up to date",
+    "mcp.releases.checkFailed": "Could not reach npm",
+    "mcp.releases.switch": "Switch version",
+    "mcp.releases.switch.desc": "Install another published version, for example to go back to an earlier one. Tabby restarts afterwards.",
+    "mcp.releases.loadingVersions": "Loading versions…",
+    "mcp.releases.current": "installed",
+    "mcp.releases.installVersion": "Install",
+    "mcp.overview.showTerminal": "Show this terminal"
 }
