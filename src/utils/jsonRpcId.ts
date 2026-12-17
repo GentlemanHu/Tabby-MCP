@@ -4,7 +4,8 @@ import { randomUUID } from 'crypto';
  * JSON-RPC allows numeric ids, but the MCP SDK validates them as safe JS
  * integers. Some clients use nanosecond timestamps (> 2^53). We carry such ids
  * through the SDK as an opaque string and restore the exact raw JSON number in
- * the response, so precision is never lost.
+ * the response, so precision is never lost. The same applies to the ids a
+ * client refers back to (notifications/cancelled requestId, progress tokens).
  */
 const RAW_ID_SENTINEL_PREFIX = `__tabby_mcp_raw_id_${randomUUID()}__:`;
 
@@ -28,6 +29,8 @@ function isUnsafeIntegerToken(token: string): boolean {
         return false;
     }
 }
+
+type ObjectLevel = 'none' | 'message' | 'params' | 'meta';
 
 function findMessageIdRanges(raw: string): IdRange[] {
     const ranges: IdRange[] = [];
@@ -74,7 +77,7 @@ function findMessageIdRanges(raw: string): IdRange[] {
         if (c === '"') {
             skipString();
         } else if (c === '{') {
-            parseObject(false);
+            parseObject('none');
         } else if (c === '[') {
             parseArray(false);
         } else {
@@ -101,7 +104,42 @@ function findMessageIdRanges(raw: string): IdRange[] {
         }
     }
 
-    function parseObject(collectIds: boolean): void {
+    function parseNested(level: ObjectLevel): void {
+        skipWs();
+        if (raw[i] === '{') {
+            parseObject(level);
+        } else {
+            skipValue();
+        }
+    }
+
+    function parseMember(level: ObjectLevel, key: string): void {
+        if (level === 'message') {
+            if (key === 'id') {
+                parseIdValue();
+            } else if (key === 'params') {
+                parseNested('params');
+            } else {
+                skipValue();
+            }
+        } else if (level === 'params') {
+            // notifications/cancelled carries the original request id; progress
+            // tokens are echoed back in notifications/progress.
+            if (key === 'requestId' || key === 'progressToken') {
+                parseIdValue();
+            } else if (key === '_meta') {
+                parseNested('meta');
+            } else {
+                skipValue();
+            }
+        } else if (level === 'meta' && key === 'progressToken') {
+            parseIdValue();
+        } else {
+            skipValue();
+        }
+    }
+
+    function parseObject(level: ObjectLevel): void {
         i++; // {
         skipWs();
         if (raw[i] === '}') {
@@ -122,11 +160,7 @@ function findMessageIdRanges(raw: string): IdRange[] {
             }
             i++;
             skipWs();
-            if (collectIds && key === 'id') {
-                parseIdValue();
-            } else {
-                skipValue();
-            }
+            parseMember(level, key);
             skipWs();
             if (raw[i] === ',') {
                 i++;
@@ -151,7 +185,7 @@ function findMessageIdRanges(raw: string): IdRange[] {
         while (i < n) {
             skipWs();
             if (collectIds && raw[i] === '{') {
-                parseObject(true);
+                parseObject('message');
             } else {
                 skipValue();
             }
@@ -171,7 +205,7 @@ function findMessageIdRanges(raw: string): IdRange[] {
 
     skipWs();
     if (raw[i] === '{') {
-        parseObject(true);
+        parseObject('message');
     } else if (raw[i] === '[') {
         parseArray(true);
     } else {

@@ -27,7 +27,7 @@
   "scripts": {
     "build": "webpack --progress --color",
     "typecheck": "tsc --noEmit",
-    "test": "node scripts/smoke-test.js && node scripts/exec-driver-test.js",
+    "test": "node scripts/smoke-test.js && node scripts/exec-driver-test.js && node scripts/transport-test.js",
     "check": "npm run typecheck && npm test && npm run build",
     "watch": "webpack --progress --color --watch",
     "install-plugin": "bash scripts/install.sh",
@@ -91,10 +91,10 @@
     }
   },
   "devDependencies": {
-    "@modelcontextprotocol/sdk": "1.25.2",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@xterm/addon-serialize": "^0.12.0",
     "express": "^4.18.2",
-    "zod": "^3.22.4",
+    "zod": "^3.25.0",
     "@angular/common": "^17.3.0",
     "@angular/core": "^17.3.0",
     "@angular/forms": "^17.3.0",

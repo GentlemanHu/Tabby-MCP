@@ -77,6 +77,8 @@ export interface McpConfig {
     host: string;
     /** Interface to bind. 127.0.0.1 (default), a specific IPv4 address, or 0.0.0.0 */
     bindAddress: string;
+    /** Extra DNS names accepted in Host/Origin headers besides loopback and IP literals (PR #21) */
+    allowedHostnames?: string[];
     enableLogging: boolean;
     startOnBoot: boolean;
     logLevel: 'debug' | 'info' | 'warn' | 'error';
@@ -126,7 +128,7 @@ export interface McpConfig {
     };
     /** exec_command rules per tab/profile (Issue #18) */
     execRules?: ExecRule[];
-    /** Send Ctrl+C when exec_command times out in shell-like modes (default true) */
+    /** Send Ctrl+C when exec_command times out in shell-like modes (default false) */
     autoAbortOnTimeout?: boolean;
     useStreamCapture?: boolean; // Experimental mode to fix output truncation
     /** Internal loopback handover secret; generated lazily and never exposed by MCP endpoints */

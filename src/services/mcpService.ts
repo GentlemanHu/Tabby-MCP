@@ -183,6 +183,9 @@ export class McpService {
                 if (transformed.changed) {
                     try {
                         req.body = JSON.parse(transformed.text);
+                        // The restored ids are shorter than the sentinels, so any
+                        // Content-Length computed upstream would be wrong.
+                        (res as any).__tabbyMcpIdsRewritten = true;
                     } catch {
                         // Keep the body parsed by express.json if rewriting failed.
                     }
@@ -565,6 +568,47 @@ export class McpService {
 
         const originalWrite = res.write.bind(res);
         const originalEnd = res.end.bind(res);
+        const originalWriteHead = res.writeHead.bind(res);
+
+        // Responses to requests whose ids were rewritten must not carry a
+        // precomputed Content-Length (the SDK may pass it straight to writeHead).
+        // Without it Node falls back to chunked encoding or computes the length
+        // of the final rewritten chunk itself.
+        const stripContentLength = (headers: any): any => {
+            if (Array.isArray(headers)) {
+                const out: any[] = [];
+                if (headers.length && Array.isArray(headers[0])) {
+                    return headers.filter((pair: any[]) => String(pair[0]).toLowerCase() !== 'content-length');
+                }
+                for (let k = 0; k + 1 < headers.length; k += 2) {
+                    if (String(headers[k]).toLowerCase() !== 'content-length') {
+                        out.push(headers[k], headers[k + 1]);
+                    }
+                }
+                return out;
+            }
+            if (headers && typeof headers === 'object') {
+                const out: Record<string, any> = {};
+                for (const key of Object.keys(headers)) {
+                    if (key.toLowerCase() !== 'content-length') {
+                        out[key] = headers[key];
+                    }
+                }
+                return out;
+            }
+            return headers;
+        };
+
+        (res as any).writeHead = (statusCode: number, reason?: any, headers?: any) => {
+            if ((res as any).__tabbyMcpIdsRewritten) {
+                res.removeHeader('content-length');
+                if (typeof reason === 'string') {
+                    return originalWriteHead(statusCode, reason, stripContentLength(headers));
+                }
+                return originalWriteHead(statusCode, stripContentLength(reason));
+            }
+            return originalWriteHead(statusCode, reason, headers);
+        };
 
         (res as any).write = (chunk: any, encoding?: any, callback?: any) => {
             if (typeof encoding === 'function') {

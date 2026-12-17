@@ -182,10 +182,10 @@ function testTranslations() {
 function testPinnedSdkAndLockfile() {
     const packageJson = JSON.parse(read('package.json'));
     const lockfile = JSON.parse(read('package-lock.json'));
-    assert.equal(packageJson.devDependencies['@modelcontextprotocol/sdk'], '1.25.2', 'MCP SDK must be pinned');
+    assert.equal(packageJson.devDependencies['@modelcontextprotocol/sdk'], '1.32.2', 'MCP SDK must be pinned');
     assert.equal(
         lockfile.packages['node_modules/@modelcontextprotocol/sdk'].version,
-        '1.25.2',
+        '1.32.2',
         'Lockfile MCP SDK version must match package.json'
     );
     const sdkDependencies = lockfile.packages['node_modules/@modelcontextprotocol/sdk'].dependencies;
