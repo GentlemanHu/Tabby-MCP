@@ -7,6 +7,13 @@ const vm = require('vm');
 
 const root = path.resolve(__dirname, '..');
 const read = (relativePath) => fs.readFileSync(path.join(root, relativePath), 'utf8');
+const listFiles = (relativeDir, extension) => fs.readdirSync(path.join(root, relativeDir), { withFileTypes: true })
+    .flatMap(entry => {
+        const relativePath = path.join(relativeDir, entry.name);
+        if (entry.isDirectory()) return listFiles(relativePath, extension);
+        return entry.name.endsWith(extension) ? [relativePath] : [];
+    });
+const componentFiles = () => listFiles('src/components', '.ts');
 
 function testToolCount() {
     const files = [
@@ -21,7 +28,7 @@ function testToolCount() {
 
 function testNoBlockingBrowserDialogs() {
     const sourceFiles = [
-        'src/components/mcpSettingsTab.component.ts',
+        ...componentFiles(),
         'src/services/dialog.service.ts',
         'src/tools/terminal.ts',
         'src/tools/sftp.ts'
@@ -162,10 +169,13 @@ function testTranslations() {
     assert.deepEqual(Object.keys(zh).sort(), Object.keys(en).sort(), 'English and Chinese translation keys must match');
 
     const translatedSources = [
-        read('src/components/mcpSettingsTab.component.ts'),
+        ...componentFiles().map(read),
         read('src/services/dialog.service.ts')
     ].join('\n');
-    const usedKeys = new Set(Array.from(translatedSources.matchAll(/\bt\('([^']+)'/g), match => match[1]));
+    const usedKeys = new Set([
+        ...Array.from(translatedSources.matchAll(/\bt\('([^']+)'/g), match => match[1]),
+        ...Array.from(translatedSources.matchAll(/(?:label|desc): '(mcp\.[^']+)'/g), match => match[1])
+    ]);
     for (const key of usedKeys) {
         assert.ok(en[key], `Missing English translation: ${key}`);
         assert.ok(zh[key], `Missing Chinese translation: ${key}`);
@@ -177,6 +187,32 @@ function testTranslations() {
         /config\.store\?\.language/,
         'i18n initialization must tolerate ConfigService.store not being ready yet'
     );
+}
+
+function testSettingsCoverAllOptions() {
+    // Every option the settings page offered before the 1.10 redesign must still be editable,
+    // under the same config key, so existing users never have to migrate anything.
+    const ui = componentFiles().map(read).join('\n');
+    const bindings = [
+        'ctx.mcp.port', 'bindAddress', 'allowedHostnames', 'ctx.mcp.startOnBoot', 'authentication.enabled',
+        'pp.enabled', 'pp.showConfirmationDialog', 'pp.confirmFileOperations', 'pp.confirmationSound',
+        'pairProgrammingMode.autoFocusTerminal', 'backgroundExecution.enabled', 'backgroundExecution.wakeRestoredTabs',
+        'ctx.mcp.autoAbortOnTimeout', 'mcp.execRules', 'environmentDetection.enabled',
+        'environmentDetection.useEnhancedHeuristics', 'environmentDetection.mode', 'ctx.mcp.useStreamCapture',
+        'sftp.enabled', "'maxFileSize'", "'maxUploadSize'", "'maxDownloadSize'", 'sftp.timeout',
+        "'useStableIds'", "'includeProfileInfo'", "'includePid'", "'includeCwd'",
+        "'pollInterval'", "'initialDelay'", "'sessionStableChecks'", "'sessionPollInterval'",
+        'ctx.mcp.enableLogging', 'ctx.mcp.logLevel', 'createApiKey', 'revokeApiKey'
+    ];
+    for (const binding of bindings) {
+        assert.ok(ui.includes(binding), `Settings UI must still edit ${binding}`);
+    }
+    const shell = read('src/components/mcpSettingsTab.component.ts');
+    assert.match(shell, /providers: \[McpSettingsContext\]/, 'Each settings tab needs its own context instance');
+    for (const component of componentFiles()) {
+        const lines = read(component).split('\n').length;
+        assert.ok(lines <= 500, `${component} has ${lines} lines (limit 500)`);
+    }
 }
 
 function testPinnedSdkAndLockfile() {
@@ -226,6 +262,7 @@ const tests = [
     ['shell-aware execution', testShellAwareExecution],
     ['restored tabs and quick connect', testRestoredTabsAndQuickConnect],
     ['translation parity', testTranslations],
+    ['settings cover every option', testSettingsCoverAllOptions],
     ['pinned MCP SDK', testPinnedSdkAndLockfile],
     ['timeout auto-abort', testTimeoutAutoAbort],
     ['stdio bridge syntax', testBridgeSyntax]

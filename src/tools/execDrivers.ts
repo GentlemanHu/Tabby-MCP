@@ -29,7 +29,7 @@ export const MAX_IDLE_MS = 60000;
 /** Minimum quiet time before a missing end marker is treated as a rejected wrapper */
 export const WRAPPER_REJECT_IDLE_MS = 3000;
 
-/** User-defined execution rule (Settings → MCP → Command execution) */
+/** User-defined execution rule (Settings → MCP → Execution) */
 export interface ExecRule {
     id: string;
     enabled: boolean;

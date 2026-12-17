@@ -85,7 +85,7 @@
 </div>
 
 
-> **Safety model (v1.8.0):** Pair Programming Mode gates `exec_command`, `send_input`, keyboard-interactive authentication responses, and sensitive SFTP operations with a non-blocking approval dialog that automatically rejects after two minutes. Authentication response values are never shown in confirmation details. The dialog restores terminal focus to avoid Electron/xterm keyboard and IME issues. Read-only transfer-status tools and emergency `abort_command` remain available without approval. The server binds to `127.0.0.1` unless you change Listen address. Host and Origin checks still reject DNS names. The direct tool API is disabled by default.
+> **Safety model (v1.8.0):** Pair Programming Mode gates `exec_command`, `send_input`, keyboard-interactive authentication responses, and sensitive SFTP operations with a non-blocking approval dialog that automatically rejects after two minutes. Authentication response values are never shown in confirmation details. The dialog restores terminal focus to avoid Electron/xterm keyboard and IME issues. Read-only transfer-status tools and emergency `abort_command` remain available without approval. The server binds to `127.0.0.1` unless you change Listen address. Host and Origin checks reject DNS names that are not listed under Allowed hostnames. The direct tool API is disabled by default.
 
 API key authentication is optional on `127.0.0.1` and is mandatory for `0.0.0.0` or another non-loopback bind address. Keys are generated once, displayed once, and stored as SHA-256 hashes. Configure clients with `Authorization: Bearer <key>`.
 
@@ -318,23 +318,30 @@ For clients that don't support SSE, use the STDIO bridge:
 
 ## ⚙️ Configuration
 
-| Setting | Description | Default |
-|---------|-------------|---------|
-| Port | MCP server port | 3001 |
-| Listen address | Bind address. `0.0.0.0` exposes every interface for WSL; DNS hostnames stay rejected | 127.0.0.1 |
-| API key authentication | Require `Authorization: Bearer <key>`. Always on for non-loopback binds | false |
-| Start on Boot | Auto-start server | true |
-| Pair Programming | Confirm commands, raw input, and sensitive SFTP operations | true |
-| Confirmation sound | Play the system alert when a confirmation dialog appears in desktop Tabby | false |
-| Confirm SFTP Operations | Apply the approval dialog to sensitive SFTP operations (`send_input` always follows command confirmation) | true |
-| Session Tracking | Use stable UUIDs | true |
-| Background Execution | Run without focus | false |
-| Start restored tabs in the background | Let `exec_command` / `send_input` start a tab restored at launch without switching to it | false |
-| SFTP Enabled | Enable SFTP tools | true |
-| Environment Detection | Expose `get_session_environment` | false |
-| Command execution | Per tab/profile rules for `exec_command`: mode, wrapper template, prompt regex, Enter key, idle time | none (auto) |
-| Abort on exec timeout | Send Ctrl+C to shell-like sessions when `exec_command`'s timeout elapses (raw mode excluded); also applies when the MCP client cancels | false |
-| Direct Tool API | Enable compatibility endpoint `/api/tool/:name` (manual config only) | false |
+Settings → MCP has one tab per topic. Every option keeps the config key it had before 1.10, so upgrading never requires changes.
+
+| Tab | Setting | Description | Default |
+|-----|---------|-------------|---------|
+| Overview | Server | Start, stop, restart; endpoints and a client configuration to copy; connection and SFTP transfer monitors | — |
+| Connection | Port | MCP server port | 3001 |
+| Connection | Listen address | `127.0.0.1`, `0.0.0.0` (every interface, e.g. WSL) or a specific IPv4 address | 127.0.0.1 |
+| Connection | Allowed hostnames | Extra DNS names accepted in `Host` / `Origin` headers, e.g. behind a reverse proxy. Other DNS names stay rejected | empty |
+| Connection | Start server on Tabby launch | Auto-start the server | true |
+| Connection | API key authentication | Require `Authorization: Bearer <key>`. Always on when the listen address is not `127.0.0.1` | false |
+| Approvals | Pair programming mode | Approval prompts for commands, raw input and keyboard-interactive answers | true |
+| Approvals | Ask before sensitive SFTP operations | Apply the prompt to SFTP reads, writes, transfers, deletes, renames and new folders | true |
+| Approvals | Play a sound with each request | System alert when a prompt appears in desktop Tabby | false |
+| Execution | Run commands in the background | Run without switching tabs | false |
+| Execution | Switch to the terminal that runs a command | Select the target tab when background execution is off | true |
+| Execution | Start restored tabs in the background | Let `exec_command` / `send_input` start a tab restored at launch without switching to it | false |
+| Execution | Abort on exec timeout | Send Ctrl+C to shell-like sessions when `exec_command`'s timeout elapses (raw mode excluded); also applies when the MCP client cancels | false |
+| Execution | Rules per tab | `exec_command` mode, wrapper template, prompt regex, Enter key and idle time per tab title / profile | none (auto) |
+| Execution | Environment detection | Expose `get_session_environment` | false |
+| Execution | Stream capture (beta) | Capture the output stream instead of the screen buffer | false |
+| SFTP | SFTP tools | Enable SFTP tools and their size limits and timeout | true |
+| Advanced | Session tracking, timing, logging | Stable UUIDs, session details, polling intervals, log level, log viewer/export | — |
+| Release notes | — | Notes for the installed version, earlier versions and an available update | — |
+| (config file) | Direct Tool API | Compatibility endpoint `/api/tool/:name` (`mcp.directToolApi.enabled`) | false |
 
 Click **Approve** or **Reject** to resolve an approval prompt. Clicking the backdrop or pressing Escape keeps it open until you choose or the two-minute timeout expires.
 
@@ -428,6 +435,15 @@ This project builds upon the work of [tabby-mcp-server](https://github.com/thuan
 ---
 
 ## 📝 Changelog
+
+### v1.10.0-rc.1 (2026-12-17) — prerelease
+
+> ⚠️ **Prerelease, published to GitHub only (not on npm).** No setting was renamed or removed; existing configurations keep working.
+
+- Settings → MCP redesigned into tabs: Overview, Connection, Approvals, Execution, SFTP, Advanced and Release notes. Rows use Tabby's own layout and switches; dependent options are dimmed while their parent is off; warnings appear only in risky states.
+- Release notes in settings, including everything between the installed version and an available update.
+- **Allowed hostnames** for `Host` / `Origin` checks, and exact JSON-RPC ids above 2^53 ([PR #21](https://github.com/GentlemanHu/Tabby-MCP/pull/21), thanks [@Ox0400](https://github.com/Ox0400)). Cancellation and progress tokens with such ids work too, and responses carrying them are no longer truncated.
+- `@modelcontextprotocol/sdk` 1.32.2. Each MCP session keeps its own server, because the SDK accepts one transport per server instance.
 
 ### v1.9.0 (2026-12-09)
 

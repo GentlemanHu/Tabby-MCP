@@ -24,6 +24,14 @@ import { SFTPToolCategory } from './tools/sftp';
 // Settings
 import { McpSettingsTabProvider } from './settings';
 import { McpSettingsTabComponent } from './components/mcpSettingsTab.component';
+import { McpOverviewSectionComponent } from './components/settings/overviewSection.component';
+import { McpMonitorDialogsComponent } from './components/settings/monitorDialogs.component';
+import { McpConnectionSectionComponent } from './components/settings/connectionSection.component';
+import { McpApprovalsSectionComponent } from './components/settings/approvalsSection.component';
+import { McpExecutionSectionComponent } from './components/settings/executionSection.component';
+import { McpSftpSectionComponent } from './components/settings/sftpSection.component';
+import { McpAdvancedSectionComponent } from './components/settings/advancedSection.component';
+import { McpReleaseNotesComponent } from './components/settings/releaseNotes.component';
 
 // Styles
 import './styles.scss';
@@ -56,7 +64,15 @@ import './styles.scss';
         { provide: ConfigProvider, useClass: McpConfigProvider, multi: true }
     ],
     declarations: [
-        McpSettingsTabComponent
+        McpSettingsTabComponent,
+        McpOverviewSectionComponent,
+        McpMonitorDialogsComponent,
+        McpConnectionSectionComponent,
+        McpApprovalsSectionComponent,
+        McpExecutionSectionComponent,
+        McpSftpSectionComponent,
+        McpAdvancedSectionComponent,
+        McpReleaseNotesComponent
     ]
 })
 export default class McpModule implements OnDestroy {

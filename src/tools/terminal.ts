@@ -451,7 +451,7 @@ Shell handling (shell, default "auto"):
 - bash | zsh | sh | fish | powershell | cmd: force a built-in wrapper (exit code reported)
 - raw: send the command as typed and wait for the prompt to return (any CLI; exitCode is null)
 - osc133: rely on the shell's semantic prompt marks (OSC 133/633)
-Rules in Settings → MCP → Command execution can set the mode, a wrapper template, prompt pattern and line ending per tab/profile.
+Rules in Settings → MCP → Execution can set the mode, a wrapper template, prompt pattern and line ending per tab/profile.
 The result reports "mode" and "modeReason".
 
 For interactive/paging commands (less, vim, top), set waitForOutput=false.
@@ -476,7 +476,7 @@ get_terminal_buffer or stop it with abort_command. The same choice applies when 
                 lineEnding: z.enum(LINE_ENDINGS as [LineEndingSetting, ...LineEndingSetting[]]).optional()
                     .describe('Enter key sent after the command (default: auto = LF for POSIX shells, CR otherwise)'),
                 onTimeout: z.enum(['abort', 'leave']).optional()
-                    .describe("On timeout: 'abort' sends Ctrl+C to shell-like modes; 'leave' keeps the command running (default: Settings → MCP → Command execution)")
+                    .describe("On timeout: 'abort' sends Ctrl+C to shell-like modes; 'leave' keeps the command running (default: Settings → MCP → Execution)")
             }),
             handler: async (params: {
                 command: string;
@@ -918,7 +918,7 @@ get_terminal_buffer or stop it with abort_command. The same choice applies when 
     /**
      * Make sure the terminal of this tab has started.
      * - `focused`: exec_command already selected the tab, so only wait.
-     * - Otherwise start it in the background when Settings → MCP → Background Execution allows it.
+     * - Otherwise start it in the background when Settings → MCP → Execution allows it.
      */
     private async ensureTerminalReady(
         session: TerminalSessionWithTab,
@@ -939,7 +939,7 @@ get_terminal_buffer or stop it with abort_command. The same choice applies when 
             return {
                 ready: false,
                 error: 'This restored tab has not started yet. Tabby starts a restored tab (and its SSH connection) only after it has been shown once.',
-                hint: 'Show the tab once (select_tab or focus_pane), or enable "Start restored tabs in the background" in Settings → MCP → Background Execution.'
+                hint: 'Show the tab once (select_tab or focus_pane), or enable "Start restored tabs in the background" in Settings → MCP → Execution.'
             };
         }
         this.logger.info(`[Exec] Started restored tab ${session.sessionId} (${woke})`);
@@ -2116,7 +2116,7 @@ After focusing, commands sent to that split tab will go to the focused pane.`,
             exitCodeKnown: false,
             wrapperRejected: true,
             error: 'The session did not run the command wrapper, so the command may not have run. This does not look like the detected shell.',
-            hint: 'Retry with shell: "raw", or add a rule in Settings → MCP → Command execution. Later commands at this prompt use raw mode automatically.'
+            hint: 'Retry with shell: "raw", or add a rule in Settings → MCP → Execution. Later commands at this prompt use raw mode automatically.'
         };
     }
 

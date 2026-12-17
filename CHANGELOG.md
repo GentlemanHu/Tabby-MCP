@@ -2,6 +2,28 @@
 
 All notable changes to Tabby-MCP will be documented in this file.
 
+## [1.10.0-rc.1] - 2026-12-17
+
+> ⚠️ **Prerelease.** Published to GitHub only, not to npm. No setting was renamed or removed: existing configurations keep working without changes.
+
+### 🎨 Changed
+- **Settings → MCP redesigned.** One tab per topic instead of a single long page: **Overview** (server state, start/stop, endpoints with copy buttons, client configuration, connection and transfer monitors), **Connection** (port, listen address, allowed hostnames, start on launch, API keys with creation date and last use), **Approvals**, **Execution** (background execution, terminal focus, restored tabs, timeout abort, rules per tab, environment detection, stream capture), **SFTP**, **Advanced** (session tracking, timing, logging) and **Release notes**. Rows use Tabby's own layout and switches. Options that depend on another one stay visible and are dimmed while it is off. Warnings appear only in risky states. The last opened tab is remembered.
+- **Switch to the terminal that runs a command** moved from Pair Programming to Execution: it applies whether or not approvals are on, and only while background execution is off.
+- **Listen address** offers `127.0.0.1`, `0.0.0.0` or a specific address.
+- `@modelcontextprotocol/sdk` 1.25.2 → 1.32.2. The SDK still allows one transport per server instance (it now throws on a second `connect()`), so every MCP session keeps its own server. SDK issue #1459, which the per-session servers originally worked around, is fixed upstream.
+
+### ✨ Added
+- **Release notes** in settings: the notes of the installed version and earlier versions, and, when an update is available, everything between the installed and the new version, read from the release's `CHANGELOG.md` on GitHub. Links open in the system browser.
+- **Allowed hostnames** ([PR #21](https://github.com/GentlemanHu/Tabby-MCP/pull/21), thanks [@Ox0400](https://github.com/Ox0400)): extra DNS names accepted in `Host` and `Origin` headers, for example behind a reverse proxy (Settings → MCP → Connection, empty by default). Loopback and IP literals are accepted as before. Settings warn when names are listed and no API key is required.
+
+### 🐛 Fixed
+- **JSON-RPC ids above 2^53** ([PR #21](https://github.com/GentlemanHu/Tabby-MCP/pull/21), thanks [@Ox0400](https://github.com/Ox0400)): clients that use nanosecond timestamps as ids get the exact id back instead of a validation error. Such ids are also understood in `notifications/cancelled` and as progress tokens, so cancelling those requests reaches the tool. Responses with a restored id are no longer cut short by a stale `Content-Length`.
+
+### 🧪 Tests
+- `scripts/transport-test.js` runs the real MCP service over Streamable HTTP and legacy SSE: concurrent sessions, client cancellation, ids above 2^53, the Host allow-list and API keys.
+- `scripts/changelog-test.js` checks that every release has a changelog entry and that release notes render safely.
+- The smoke test fails if a setting that existed before the redesign can no longer be edited.
+
 ## [1.9.0] - 2026-12-09
 
 Stable release of the 1.9.0-rc.1 / rc.2 line ([Issue #18](https://github.com/GentlemanHu/Tabby-MCP/issues/18)). Published to GitHub and npm.

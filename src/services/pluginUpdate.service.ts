@@ -39,6 +39,27 @@ export class PluginUpdateService {
         };
     }
 
+    /** CHANGELOG.md as published with the release tag of `version`. */
+    async fetchChangelog(version: string): Promise<string> {
+        if (!/^\d+\.\d+\.\d+[\w.-]*$/.test(version)) {
+            throw new Error(`Invalid version: ${version}`);
+        }
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 8000);
+        try {
+            const response = await fetch(
+                `https://raw.githubusercontent.com/GentlemanHu/Tabby-MCP/v${version}/CHANGELOG.md`,
+                { signal: controller.signal }
+            );
+            if (!response.ok) {
+                throw new Error(`GitHub returned ${response.status}`);
+            }
+            return await response.text();
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
     /** Same install + restart request the Plugins settings tab performs. */
     async install(version: string): Promise<void> {
         if (!/^\d+\.\d+\.\d+/.test(version)) {
