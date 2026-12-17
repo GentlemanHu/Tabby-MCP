@@ -37,7 +37,7 @@ const EARLIER_LIMIT = 10;
       </ng-container>
 
       <div class="group-head">
-        <h4 class="group-title">{{ t('mcp.releases.installed', { version: ctx.version }) }}</h4>
+        <h4 class="group-title">{{ t('mcp.releases.installed') }}</h4>
         <button type="button" class="btn btn-sm btn-link" (click)="ctx.openUrl(releasesUrl)">{{ t('mcp.releases.all') }} →</button>
       </div>
       <div class="entry box" *ngIf="installed">

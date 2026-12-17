@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { BaseToolCategory } from './base-tool-category';
 import { McpLoggerService } from '../services/mcpLogger.service';
 import { DialogService } from '../services/dialog.service';
+import { ActivityLease, McpActivityService } from '../services/mcpActivity.service';
 import { McpTool, ActiveCommand, CommandResult, EnhancedTerminalSession, SessionLocator } from '../types/types';
 import {
     ExecMode, ExecRule, LineEndingSetting, ShellOverride, TemplateEscape, TimeoutAction, SHELL_OVERRIDES, LINE_ENDINGS,
@@ -89,7 +90,8 @@ export class TerminalToolCategory extends BaseToolCategory {
         private app: AppService,
         logger: McpLoggerService,
         private config: ConfigService,
-        private dialogService: DialogService
+        private dialogService: DialogService,
+        private activity: McpActivityService
     ) {
         super(logger);
         this.initializeTools();
@@ -385,7 +387,10 @@ For split panes:
 - splitTabIndex: Index of parent tab (use for grouping panes)
 - paneIndex: Position within the split (0, 1, 2, ...)
 - totalPanes: Number of panes in the split
-- isFocusedPane: Whether this is the currently focused pane`,
+- isFocusedPane: Whether this is the currently focused pane
+
+aiActivity (only for terminals an MCP client has used): busy {client, tool, runningForMs} while a
+command runs there, lastUsedBy / lastTool / lastUsedMsAgo, openedBy. Prefer terminals that are not busy.`,
             schema: z.object({}),
             handler: async () => {
                 const sessions = this.findTerminalSessions();
@@ -421,7 +426,9 @@ For split panes:
                         splitTabIndex: s.splitTabIndex,
                         paneIndex: s.paneIndex,
                         totalPanes: s.totalPanes,
-                        isFocusedPane: s.isFocusedPane
+                        isFocusedPane: s.isFocusedPane,
+                        // Which AI client is using this terminal (omitted when none has)
+                        aiActivity: this.activity.describe(s.tab)
                     };
                 });
 
@@ -517,8 +524,10 @@ get_terminal_buffer or stop it with abort_command. The same choice applies when 
                 let stopSemanticWatch: (() => void) | undefined;
                 let activeCommandRef: ActiveCommand | undefined;
                 let aborted = false;
-                let abortSource: 'client' | 'tool' | undefined;
+                let abortSource: 'client' | 'tool' | 'user' | undefined;
                 let finished = false;
+                let lease: ActivityLease | undefined;
+                let runTimeout = timeout;
                 const cancellation = context?.signal;
                 const cancelledResponse = () => ({
                     content: [{
@@ -533,7 +542,7 @@ get_terminal_buffer or stop it with abort_command. The same choice applies when 
                 });
                 const onClientAbort = () => {
                     if (finished) return;
-                    if (abortSource !== 'tool') abortSource = 'client';
+                    if (abortSource !== 'tool' && abortSource !== 'user') abortSource = 'client';
                     aborted = true;
                 };
                 try {
@@ -547,6 +556,40 @@ get_terminal_buffer or stop it with abort_command. The same choice applies when 
                     if (aborted) {
                         return cancelledResponse();
                     }
+
+                    // One command at a time per terminal: wait while another call (possibly another
+                    // AI client) runs here instead of interleaving keystrokes and output (Issue #22).
+                    const acquired = await this.activity.acquire(
+                        session.tab,
+                        { client: McpActivityService.clientOf(context), tool: 'exec_command', timeoutMs: waitForOutput ? timeout : undefined },
+                        timeout,
+                        cancellation,
+                        () => {
+                            if (finished) return;
+                            abortSource = 'user';
+                            aborted = true;
+                            this.sendCtrlC(session);
+                        }
+                    );
+                    if (!acquired.ok) {
+                        if (acquired.cancelled || aborted) {
+                            return cancelledResponse();
+                        }
+                        return {
+                            content: [{
+                                type: 'text', text: JSON.stringify({
+                                    success: false,
+                                    busy: true,
+                                    sessionId: session.sessionId,
+                                    heldBy: acquired.busy,
+                                    error: `Another call is still running in this terminal (${acquired.busy.client}: ${acquired.busy.tool}).`,
+                                    hint: 'Retry later, or use another terminal (get_session_list shows aiActivity; open_profile opens a new one).'
+                                })
+                            }]
+                        };
+                    }
+                    lease = acquired.lease;
+                    runTimeout = Math.max(5000, timeout - acquired.waitedMs);
 
                     // Check pair programming mode
                     if (this.config.store.mcp?.pairProgrammingMode?.enabled) {
@@ -620,7 +663,7 @@ get_terminal_buffer or stop it with abort_command. The same choice applies when 
 
                     // For non-waiting mode, just send the command
                     if (!waitForOutput) {
-                        session.tab.sendInput(command + plan.lineEnding);
+                        this.activity.send(session.tab, command + plan.lineEnding);
                         this.logger.info(`Sent command (async): ${command} in session ${session.sessionId}`);
                         return {
                             content: [{
@@ -651,7 +694,7 @@ get_terminal_buffer or stop it with abort_command. The same choice applies when 
                     stopSemanticWatch = this.watchSemanticMarks(session);
 
                     const startedAt = Date.now();
-                    let run = await this.runPlannedCommand(session, command, plan, activeCommand, timeout, () => aborted);
+                    let run = await this.runPlannedCommand(session, command, plan, activeCommand, runTimeout, () => aborted);
                     let result = run.result;
 
                     // PowerShell rejected the cmd.exe wrapper while parsing, so nothing ran: retry once as PowerShell
@@ -667,7 +710,7 @@ get_terminal_buffer or stop it with abort_command. The same choice applies when 
                         const retryStamp = Date.now();
                         activeCommand.startMarker = `__MCP_START_${retryStamp}__`;
                         activeCommand.endMarker = `__MCP_END_${retryStamp}__`;
-                        const remaining = Math.max(5000, timeout - (Date.now() - startedAt));
+                        const remaining = Math.max(5000, runTimeout - (Date.now() - startedAt));
                         run = await this.runPlannedCommand(session, command, plan, activeCommand, remaining, () => aborted);
                         result = { ...run.result, retried: true };
                         if (result.wrapperRejected) {
@@ -711,6 +754,10 @@ get_terminal_buffer or stop it with abort_command. The same choice applies when 
                         this._activeCommandsSubject.next(new Map(this._activeCommands));
                     }
 
+                    if (abortSource === 'user') {
+                        result = { ...result, stoppedByUser: true, hint: 'The user stopped this command from Tabby (Ctrl+C was sent).' };
+                    }
+
                     // Add sessionId to result for reference
                     return { content: [{ type: 'text', text: JSON.stringify({ ...result, sessionId: session.sessionId, ...modeInfoOf(plan) }) }] };
                 } catch (error: any) {
@@ -727,6 +774,7 @@ get_terminal_buffer or stop it with abort_command. The same choice applies when 
                     finished = true;
                     cancellation?.removeEventListener('abort', onClientAbort);
                     stopSemanticWatch?.();
+                    lease?.release();
                 }
             }
         };
@@ -862,7 +910,7 @@ get_terminal_buffer or stop it with abort_command. The same choice applies when 
 
             // Send command with markers - use shell-aware wrapper
             const wrappedCommand = this.getWrappedCommand(command, startMarker, endMarker, plan.mode);
-            session.tab.sendInput(wrappedCommand + plan.lineEnding);
+            this.activity.send(session.tab, wrappedCommand + plan.lineEnding);
 
             this.logger.info(`Executing command: ${command} in session ${session.sessionId} (shell: ${plan.mode}, stream: ${!!outputStream$})`);
 
@@ -881,13 +929,13 @@ get_terminal_buffer or stop it with abort_command. The same choice applies when 
             const lines = plan.mode === 'template'
                 ? buildTemplateLines(plan.template || '', command, startMarker, endMarker, plan.escape)
                 : [buildBuiltinWrapper(command, startMarker, endMarker, plan.mode)];
-            session.tab.sendInput(lines.map(line => line + plan.lineEnding).join(''));
+            this.activity.send(session.tab, lines.map(line => line + plan.lineEnding).join(''));
             this.logger.info(`Executing command: ${command} in session ${session.sessionId} (mode: ${plan.mode})`);
             result = await this.waitForMarkedOutput(session, startMarker, endMarker, plan.mode === 'template', timeout, isAborted, prompt);
         } else if (plan.mode === 'osc133') {
             result = await this.runWithSemanticMarks(session, command, plan.lineEnding, timeout, isAborted, prompt);
         } else {
-            session.tab.sendInput(command + plan.lineEnding);
+            this.activity.send(session.tab, command + plan.lineEnding);
             this.logger.info(`Executing command: ${command} in session ${session.sessionId} (mode: raw)`);
             result = await this.waitForPromptReturn(session, command, timeout, isAborted, prompt);
         }
@@ -1081,7 +1129,7 @@ Special keys: \\x03 (Ctrl+C), \\x04 (Ctrl+D), \\x1b (Escape), \\r (Enter)`,
                 title: z.string().optional().describe('Match by title'),
                 profileName: z.string().optional().describe('Match by profile name')
             }),
-            handler: async (params: { input: string; sessionId?: string; tabIndex?: number; title?: string; profileName?: string }) => {
+            handler: async (params: { input: string; sessionId?: string; tabIndex?: number; title?: string; profileName?: string }, context?: any) => {
                 const { input, sessionId, tabIndex, title, profileName } = params;
 
                 const session = this.findSessionByLocator({ sessionId, tabIndex, title, profileName });
@@ -1148,8 +1196,28 @@ Special keys: \\x03 (Ctrl+C), \\x04 (Ctrl+D), \\x1b (Escape), \\r (Enter)`,
                     };
                 }
 
+                // Do not type into a command another AI client is running here (Issue #22).
+                // The client that runs it may answer its own prompts.
+                const client = McpActivityService.clientOf(context);
+                const busy = await this.activity.waitForOthers(session.tab, client, 15000, context?.signal);
+                if (busy) {
+                    return {
+                        content: [{
+                            type: 'text', text: JSON.stringify({
+                                success: false,
+                                busy: true,
+                                sessionId: session.sessionId,
+                                heldBy: busy,
+                                error: `Another AI client is running a command in this terminal (${busy.client}: ${busy.tool}).`,
+                                hint: 'Retry later or use another terminal. abort_command still works if the command must be stopped.'
+                            })
+                        }]
+                    };
+                }
+
                 try {
-                    session.tab.sendInput(processedInput);
+                    this.activity.send(session.tab, processedInput);
+                    this.activity.touch(session.tab, client, 'send_input');
                     this.logger.info(`Sent input to session ${session.sessionId}`);
 
                     return {
@@ -1370,7 +1438,7 @@ Session targeting: sessionId (recommended) > tabIndex > title > profileName`,
                 title?: string;
                 profileName?: string;
                 timeout?: number;
-            }) => {
+            }, context?: any) => {
                 const session = this.findSessionByLocator(params);
                 if (!session) {
                     return {
@@ -1384,6 +1452,7 @@ Session targeting: sessionId (recommended) > tabIndex > title > profileName`,
                     };
                 }
 
+                this.activity.touch(session.tab, McpActivityService.clientOf(context), 'reconnect_session');
                 const tabAny = session.tab as any;
                 if (typeof tabAny.reconnect !== 'function') {
                     return {
@@ -1641,7 +1710,7 @@ Session targeting: sessionId (recommended) > tabIndex > title > profileName`,
             const startMarker = `__MCP_ENV_START_${Date.now()}__`;
             const endMarker = `__MCP_ENV_END_${Date.now()}__`;
             const wrappedCommand = this.getWrappedCommand(command, startMarker, endMarker, shell);
-            session.tab.sendInput(wrappedCommand + '\n');
+            this.activity.send(session.tab, wrappedCommand + '\n');
             const result = await this.waitForCommandOutputViaBuffer(session, startMarker, endMarker, 3000, () => false);
             const match = result.output.match(/__MCP_ENV__:(.+?):__MCP_ENV__/);
             if (!match) {
@@ -1763,7 +1832,7 @@ Session targeting: sessionId (recommended) > tabIndex > title > profileName`,
                 title: z.string().optional().describe('Match by title'),
                 profileName: z.string().optional().describe('Match by profile name')
             }),
-            handler: async (params: { sessionId?: string; tabIndex?: number; title?: string; profileName?: string }) => {
+            handler: async (params: { sessionId?: string; tabIndex?: number; title?: string; profileName?: string }, context?: any) => {
                 const { sessionId, tabIndex, title, profileName } = params;
 
                 const session = this.findSessionByLocator({ sessionId, tabIndex, title, profileName });
@@ -1779,6 +1848,8 @@ Session targeting: sessionId (recommended) > tabIndex > title > profileName`,
                     };
                 }
 
+                // Emergency stop: never waits for the terminal, whoever is running in it.
+                this.activity.touch(session.tab, McpActivityService.clientOf(context), 'abort_command');
                 const activeCommand = this._activeCommands.get(session.sessionId);
                 if (activeCommand) {
                     activeCommand.abort();
@@ -2001,7 +2072,7 @@ After focusing, commands sent to that split tab will go to the focused pane.`,
             return false;
         }
         try {
-            session.tab.sendInput('\x03');
+            this.activity.send(session.tab, '\x03');
             return true;
         } catch (error: any) {
             this.logger.warn(`[Exec] Failed to send Ctrl+C to session ${session.sessionId}: ${error?.message || error}`);
@@ -2272,13 +2343,13 @@ After focusing, commands sent to that split tab will go to the focused pane.`,
     ): Promise<CommandResult> {
         const output$ = (session.tab.session as any)?.output$;
         if (!output$ || typeof output$.subscribe !== 'function') {
-            session.tab.sendInput(command + lineEnding);
+            this.activity.send(session.tab, command + lineEnding);
             return this.waitForPromptReturn(session, command, timeout, isAborted, prompt);
         }
 
         let data = '';
         const subscription: Subscription = output$.subscribe((chunk: string) => { data += chunk; });
-        session.tab.sendInput(command + lineEnding);
+        this.activity.send(session.tab, command + lineEnding);
         this.logger.info(`Executing command: ${command} in session ${session.sessionId} (mode: osc133)`);
 
         try {

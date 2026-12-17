@@ -53,6 +53,8 @@ export interface CommandResult {
     abortedOnTimeout?: boolean;
     /** The wait was stopped by abort_command or MCP client cancellation */
     aborted?: boolean;
+    /** The user pressed Stop on the terminal's AI activity chip */
+    stoppedByUser?: boolean;
     hint?: string;
 }
 
@@ -131,6 +133,15 @@ export interface McpConfig {
     /** Send Ctrl+C when exec_command times out in shell-like modes (default false) */
     autoAbortOnTimeout?: boolean;
     useStreamCapture?: boolean; // Experimental mode to fix output truncation
+    /** Close Streamable HTTP sessions idle this long (no open stream, no requests); 0 = never */
+    sessionIdleMinutes?: number;
+    /** AI activity indicators on terminal tabs (Issue #22) */
+    activity?: {
+        showIndicators?: boolean;
+        lockInput?: boolean;
+        recentSeconds?: number;
+        dockBadge?: boolean;
+    };
     /** Internal loopback handover secret; generated lazily and never exposed by MCP endpoints */
     serverControlToken?: string;
 }

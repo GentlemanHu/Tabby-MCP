@@ -331,6 +331,8 @@ Settings → MCP has one tab per topic. Every option keeps the config key it had
 | Approvals | Pair programming mode | Approval prompts for commands, raw input and keyboard-interactive answers | true |
 | Approvals | Ask before sensitive SFTP operations | Apply the prompt to SFTP reads, writes, transfers, deletes, renames and new folders | true |
 | Approvals | Play a sound with each request | System alert when a prompt appears in desktop Tabby | false |
+| Execution | AI activity | Frame, status chip with Stop and tab progress while an AI command runs; markers on terminals AI used (30 s) or opened; Dock badge | on |
+| Execution | Ignore my typing while AI runs a command | Drop keystrokes and pastes in that terminal until the command ends | false |
 | Execution | Run commands in the background | Run without switching tabs | false |
 | Execution | Switch to the terminal that runs a command | Select the target tab when background execution is off | true |
 | Execution | Start restored tabs in the background | Let `exec_command` / `send_input` start a tab restored at launch without switching to it | false |
@@ -339,6 +341,7 @@ Settings → MCP has one tab per topic. Every option keeps the config key it had
 | Execution | Environment detection | Expose `get_session_environment` | false |
 | Execution | Stream capture (beta) | Capture the output stream instead of the screen buffer | false |
 | SFTP | SFTP tools | Enable SFTP tools and their size limits and timeout | true |
+| Advanced | Close idle client sessions after | Release sessions of clients that left without disconnecting; returning clients resume automatically (0 = never) | 10 min |
 | Advanced | Session tracking, timing, logging | Stable UUIDs, session details, polling intervals, log level, log viewer/export | — |
 | Release notes | — | Notes for the installed version, earlier versions and an available update | — |
 | (config file) | Direct Tool API | Compatibility endpoint `/api/tool/:name` (`mcp.directToolApi.enabled`) | false |
@@ -444,6 +447,8 @@ This project builds upon the work of [tabby-mcp-server](https://github.com/thuan
 - Release notes in settings, including everything between the installed version and an available update.
 - **Allowed hostnames** for `Host` / `Origin` checks, and exact JSON-RPC ids above 2^53 ([PR #21](https://github.com/GentlemanHu/Tabby-MCP/pull/21), thanks [@Ox0400](https://github.com/Ox0400)). Cancellation and progress tokens with such ids work too, and responses carrying them are no longer truncated.
 - `@modelcontextprotocol/sdk` 1.32.2. Each MCP session keeps its own server, because the SDK accepts one transport per server instance.
+- Several AI clients can share Tabby ([Issue #22](https://github.com/GentlemanHu/Tabby-MCP/issues/22)): one command at a time per terminal (others wait or get `busy`), a frame and status chip with **Stop** while an AI command runs, markers for terminals AI used or opened, `aiActivity` in `get_session_list`, an optional input lock and a Dock badge.
+- Client sessions no longer pile up: idle sessions are released after 10 minutes and resumed transparently when the client returns, also after a Tabby restart.
 
 ### v1.9.0 (2026-12-09)
 

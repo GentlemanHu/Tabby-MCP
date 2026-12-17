@@ -90,7 +90,7 @@ import { SECTION_STYLES } from './settingsStyles';
     .key-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .key-meta { font-size: 12px; white-space: nowrap; }
     .empty { padding: 0.4rem 0; font-size: 13px; }
-    .create-key { display: flex; gap: 0.5rem; max-width: 28rem; }
+    .create-key { display: flex; align-items: center; gap: 0.5rem; max-width: 28rem; }
   `]
 })
 export class McpConnectionSectionComponent implements OnInit {

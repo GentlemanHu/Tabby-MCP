@@ -49,3 +49,112 @@
     background: currentColor;
   }
 }
+
+// AI activity overlay inside terminal tabs (Issue #22), drawn by services/activityOverlay.ts
+.mcp-ai-overlay {
+  --mcp-ai-accent: var(--theme-primary, var(--bs-primary, #4a8af4));
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  pointer-events: none;
+
+  .mcp-ai-frame {
+    position: absolute;
+    inset: 0;
+    border-radius: 2px;
+    box-shadow: inset 0 0 0 2px var(--mcp-ai-accent);
+    opacity: 0.85;
+    animation: mcp-ai-breathe 2.4s ease-in-out infinite;
+  }
+
+  .mcp-ai-chip {
+    position: absolute;
+    top: 8px;
+    right: 14px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 60%;
+    padding: 3px 4px 3px 9px;
+    border-radius: 999px;
+    font: 12px/18px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    color: var(--theme-bg, #111);
+    background: var(--mcp-ai-accent);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
+    pointer-events: auto;
+    user-select: none;
+    transition: opacity 0.2s ease;
+  }
+
+  .mcp-ai-dot {
+    flex: 0 0 auto;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+
+  .mcp-ai-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding-right: 5px;
+  }
+
+  button {
+    flex: 0 0 auto;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 999px;
+    font: inherit;
+    color: inherit;
+    background: rgba(0, 0, 0, 0.14);
+    cursor: pointer;
+
+    &:hover { background: rgba(0, 0, 0, 0.26); }
+    &[hidden] { display: none; }
+  }
+
+  &.mcp-ai-busy .mcp-ai-dot { animation: mcp-ai-pulse 1.2s ease-in-out infinite; }
+
+  &.mcp-ai-recent .mcp-ai-chip,
+  &.mcp-ai-opened .mcp-ai-chip {
+    padding-right: 9px;
+    color: var(--theme-fg, #ccc);
+    background: var(--theme-bg-less, #262626);
+    border: 1px solid rgba(128, 128, 128, 0.35);
+    box-shadow: none;
+    opacity: 0.9;
+  }
+
+  &.mcp-ai-recent .mcp-ai-dot { color: var(--mcp-ai-accent); }
+  &.mcp-ai-opened .mcp-ai-chip { opacity: 0.6; }
+  &.mcp-ai-opened .mcp-ai-dot { display: none; }
+  &.mcp-ai-recent .mcp-ai-chip:hover,
+  &.mcp-ai-opened .mcp-ai-chip:hover { opacity: 1; }
+
+  &.mcp-ai-nudge .mcp-ai-chip { animation: mcp-ai-nudge 0.6s ease; }
+  &.mcp-ai-nudge .mcp-ai-frame { box-shadow: inset 0 0 0 3px #f0ad4e; }
+}
+
+@keyframes mcp-ai-breathe {
+  0%, 100% { opacity: 0.85; }
+  50% { opacity: 0.45; }
+}
+
+@keyframes mcp-ai-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+@keyframes mcp-ai-nudge {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-4px); }
+  75% { transform: translateX(4px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mcp-ai-overlay .mcp-ai-frame,
+  .mcp-ai-overlay .mcp-ai-dot,
+  .mcp-ai-overlay.mcp-ai-nudge .mcp-ai-chip { animation: none; }
+}

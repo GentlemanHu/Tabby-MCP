@@ -14,6 +14,19 @@ import { randomUUID } from 'crypto';
 import { PLUGIN_VERSION } from '../version';
 import { generateMcpApiKey, matchesMcpApiKey } from './mcpAuthentication.service';
 import { restoreJsonRpcResponseIds, transformJsonRpcRequestIds } from '../utils/jsonRpcId';
+import {
+    ClientInfo, SessionLifecycle, clientInfoFromInitialize, clientNameFromUserAgent, isRevivableSessionId,
+    reviveStreamableTransport
+} from './sessionLifecycle';
+
+/** Who is calling a tool; passed to handlers as `extra.mcpClient`. */
+export interface McpClientRef {
+    sessionId: string;
+    name: string;
+}
+
+const REAPER_INTERVAL_MS = 60 * 1000;
+const DEFAULT_SESSION_IDLE_MINUTES = 10;
 
 /**
  * MCP Server Service - Core MCP server with Streamable HTTP and SSE transport
@@ -24,8 +37,8 @@ import { restoreJsonRpcResponseIds, transformJsonRpcRequestIds } from '../utils/
  */
 @Injectable({ providedIn: 'root' })
 export class McpService {
-    // Per-session McpServer instances - each client gets its own server to avoid SDK Bug #1459
-    // This prevents one client's disconnect from affecting other clients' pending requests
+    // Per-session McpServer instances. The SDK connects one transport per Protocol instance
+    // (1.32 throws on a second connect), and one client's disconnect never touches another's requests.
     private sessionServers: { [sessionId: string]: McpServer } = {};
     private legacyTransports: { [sessionId: string]: SSEServerTransport } = {};
     private streamableTransports: { [sessionId: string]: StreamableHTTPServerTransport } = {};
@@ -35,6 +48,8 @@ export class McpService {
     private activeBindAddress?: string;
     private sockets = new Set<Socket>();
     private isRunning = false;
+    private lifecycle = new SessionLifecycle();
+    private reaperTimer?: ReturnType<typeof setInterval>;
     private startPromise?: Promise<void>;
     private lifecycleGeneration = 0;
     private toolCategories: ToolCategory[] = [];
@@ -88,11 +103,19 @@ export class McpService {
         // Register enabled tools with this server instance
         const enabledTools = this.registeredTools.filter(tool => this.isToolEnabled(tool.name));
         for (const toolDef of enabledTools) {
+            // The last callback argument is the SDK's RequestHandlerExtra; add the caller to it.
+            const handler = (...args: any[]) => {
+                const extra = args[args.length - 1];
+                if (extra && typeof extra === 'object') {
+                    extra.mcpClient = this.describeClient(sessionId);
+                }
+                return toolDef.handler(...args);
+            };
             (server.tool as any)(
                 toolDef.name,
                 toolDef.description,
                 toolDef.schema,
-                toolDef.handler
+                handler
             );
         }
 
@@ -156,6 +179,121 @@ export class McpService {
         });
 
         this.logger.info(`Registered tool definition: ${tool.name}`);
+    }
+
+    /**
+     * Create a Streamable HTTP session. With `revive`, the transport is marked as already
+     * initialized under the client's existing session id (its session was closed while the
+     * client was away). Returns undefined if the session could not be created.
+     */
+    private async openStreamableSession(
+        sessionId: string,
+        req: Request,
+        revive: boolean
+    ): Promise<StreamableHTTPServerTransport | undefined> {
+        if (revive && !isRevivableSessionId(sessionId)) {
+            return undefined;
+        }
+        const transport = new StreamableHTTPServerTransport({
+            sessionIdGenerator: () => sessionId,
+            onsessioninitialized: (sid) => {
+                this.logger.info(`Streamable HTTP: Session initialized: ${sid}`);
+            }
+        });
+        transport.onclose = () => {
+            this.logger.info(`Streamable HTTP: Transport closed (onclose): ${sessionId}`);
+            const current = this.streamableTransports[sessionId];
+            if (current && current !== transport) {
+                return; // A returning client already resumed this session on a new transport.
+            }
+            delete this.streamableTransports[sessionId];
+            this.retireSession(sessionId);
+        };
+
+        this.streamableTransports[sessionId] = transport;
+        this.initSessionMetadata(sessionId, 'streamable', req);
+        const server = this.createServerForSession(sessionId);
+        try {
+            await server.connect(transport);
+            if (revive && !reviveStreamableTransport(transport, sessionId)) {
+                throw new Error('This MCP SDK version cannot resume sessions');
+            }
+        } catch (error: any) {
+            delete this.streamableTransports[sessionId];
+            this.sessionMetadata.delete(sessionId);
+            this.cleanupServerForSession(sessionId);
+            this.logger.warn(`Streamable HTTP: Could not ${revive ? 'resume' : 'create'} session ${sessionId}:`, error?.message || error);
+            return undefined;
+        }
+
+        if (revive) {
+            const meta = this.sessionMetadata.get(sessionId);
+            if (meta) {
+                meta.revived = true;
+                const known = this.lifecycle.retiredClient(sessionId);
+                if (known) {
+                    meta.clientName = known.name;
+                    meta.clientVersion = known.version;
+                }
+            }
+            this.logger.info(`Streamable HTTP: Resumed session ${sessionId} for a returning client`);
+        } else {
+            this.logger.info(`Streamable HTTP: New session created: ${sessionId}`);
+        }
+        return transport;
+    }
+
+    /** Forget a closed session, keeping its client name in case the client comes back. */
+    private retireSession(sessionId: string): void {
+        const meta = this.sessionMetadata.get(sessionId);
+        this.lifecycle.forget(sessionId, meta?.clientName ? { name: meta.clientName, version: meta.clientVersion } : undefined);
+        this.sessionMetadata.delete(sessionId);
+        this.cleanupServerForSession(sessionId);
+    }
+
+    /** Close Streamable HTTP sessions whose client has gone away (no open stream, no requests). */
+    private reapIdleSessions(): void {
+        const minutes = Number(this.config.store.mcp?.sessionIdleMinutes ?? DEFAULT_SESSION_IDLE_MINUTES);
+        const idle = this.lifecycle.idleSessions(Object.keys(this.streamableTransports), minutes * 60 * 1000);
+        for (const sessionId of idle) {
+            const transport = this.streamableTransports[sessionId];
+            this.logger.info(`Streamable HTTP: Closing idle session ${sessionId} (no activity for ${minutes} min)`);
+            void transport?.close().catch(() => undefined);
+            // onclose normally does this; make sure the entry goes away even if close() throws.
+            delete this.streamableTransports[sessionId];
+            this.retireSession(sessionId);
+        }
+    }
+
+    private startReaper(): void {
+        this.stopReaper();
+        this.reaperTimer = setInterval(() => this.reapIdleSessions(), REAPER_INTERVAL_MS);
+        (this.reaperTimer as any)?.unref?.();
+    }
+
+    private stopReaper(): void {
+        if (this.reaperTimer) {
+            clearInterval(this.reaperTimer);
+            this.reaperTimer = undefined;
+        }
+    }
+
+    private setClientInfo(sessionId: string, info: ClientInfo | undefined): void {
+        const meta = this.sessionMetadata.get(sessionId);
+        if (meta && info) {
+            meta.clientName = info.name;
+            meta.clientVersion = info.version;
+        }
+    }
+
+    /** Display name of the MCP client behind a session (clientInfo, else User-Agent). */
+    public describeClient(sessionId: string): McpClientRef {
+        const meta = this.sessionMetadata.get(sessionId);
+        const name = meta?.clientName
+            || this.lifecycle.retiredClient(sessionId)?.name
+            || clientNameFromUserAgent(meta?.userAgent)
+            || 'MCP client';
+        return { sessionId, name };
     }
 
     /**
@@ -285,7 +423,11 @@ export class McpService {
             // session validation, single-stream enforcement, and SSE routing all apply.
             if (req.method === 'GET' || req.method === 'DELETE') {
                 const sessionId = req.headers['mcp-session-id'] as string | undefined;
-                const transport = sessionId ? this.streamableTransports[sessionId] : undefined;
+                let transport = sessionId ? this.streamableTransports[sessionId] : undefined;
+                if (!transport && sessionId && req.method === 'GET') {
+                    // The client reopens its event stream after its session was closed: revive it.
+                    transport = await this.openStreamableSession(sessionId, req, true);
+                }
                 if (!transport) {
                     res.status(sessionId ? 404 : 400).json({
                         jsonrpc: '2.0',
@@ -298,6 +440,7 @@ export class McpService {
                     return;
                 }
 
+                this.lifecycle.trackResponse(sessionId!, res);
                 try {
                     await transport.handleRequest(req, res);
                 } catch (error: any) {
@@ -318,16 +461,9 @@ export class McpService {
                 const clientSessionId = req.headers['mcp-session-id'] as string | undefined;
                 const initializeRequest = this.isInitializeRequest(req.body);
                 let transport = clientSessionId ? this.streamableTransports[clientSessionId] : undefined;
+                let createdTransport = false;
 
-                if (!transport && clientSessionId) {
-                    res.status(404).json({
-                        jsonrpc: '2.0',
-                        error: { code: -32001, message: `Session not found: ${clientSessionId}` },
-                        id: req.body?.id ?? null
-                    });
-                    return;
-                }
-                if (!transport && !initializeRequest) {
+                if (!transport && !clientSessionId && !initializeRequest) {
                     res.status(400).json({
                         jsonrpc: '2.0',
                         error: { code: -32000, message: 'Initialize the session before sending MCP messages' },
@@ -337,47 +473,27 @@ export class McpService {
                 }
 
                 const sessionId = clientSessionId || randomUUID();
-                let createdTransport = false;
                 this.logger.debug(`Streamable HTTP: POST /mcp sessionId=${sessionId}`);
 
                 if (!transport) {
-                    // Create new Streamable HTTP transport
-                    transport = new StreamableHTTPServerTransport({
-                        sessionIdGenerator: () => sessionId,
-                        onsessioninitialized: (sid) => {
-                            this.logger.info(`Streamable HTTP: Session initialized: ${sid}`);
-                        }
-                    });
-
-                    // Register close handler to clean up when connection is closed
-                    transport.onclose = () => {
-                        this.logger.info(`Streamable HTTP: Transport closed (onclose): ${sessionId}`);
-                        delete this.streamableTransports[sessionId];
-                        this.sessionMetadata.delete(sessionId);
-                        this.cleanupServerForSession(sessionId); // Clean up the per-session server
-                    };
-
-                    this.streamableTransports[sessionId] = transport;
-                    this.initSessionMetadata(sessionId, 'streamable', req);
-                    createdTransport = true;
-
-                    const server = this.createServerForSession(sessionId);
-                    try {
-                        await server.connect(transport);
-                    } catch (error: any) {
-                        delete this.streamableTransports[sessionId];
-                        this.sessionMetadata.delete(sessionId);
-                        this.cleanupServerForSession(sessionId);
-                        this.logger.error('Streamable HTTP: Failed to create session:', error);
-                        res.status(500).json({
+                    // New session, or a known client whose session was closed (idle timeout, Tabby restart):
+                    // revive it under the same id instead of failing with 404.
+                    transport = await this.openStreamableSession(sessionId, req, !initializeRequest);
+                    if (!transport) {
+                        res.status(clientSessionId ? 404 : 500).json({
                             jsonrpc: '2.0',
-                            error: { code: -32603, message: error.message || 'Failed to create session' },
+                            error: clientSessionId
+                                ? { code: -32001, message: `Session not found: ${clientSessionId}` }
+                                : { code: -32603, message: 'Failed to create session' },
                             id: req.body?.id ?? null
                         });
                         return;
                     }
+                    createdTransport = true;
+                }
 
-                    this.logger.info(`Streamable HTTP: New session created: ${sessionId}`);
+                if (initializeRequest) {
+                    this.setClientInfo(sessionId, clientInfoFromInitialize(req.body));
                 }
 
                 // Track activity
@@ -390,6 +506,7 @@ export class McpService {
                 }
 
                 // Handle the message
+                this.lifecycle.trackResponse(sessionId, res);
                 try {
                     await transport.handleRequest(req, res, req.body);
                     if (createdTransport && !transport.sessionId) {
@@ -462,16 +579,14 @@ export class McpService {
                     this.logger.info(`Legacy SSE: Connection closed sessionId=${sessionId}`);
                     clearInterval(heartbeatInterval);
                     delete this.legacyTransports[sessionId];
-                    this.sessionMetadata.delete(sessionId);
-                    this.cleanupServerForSession(sessionId); // Clean up the per-session server
+                    this.retireSession(sessionId);
                 });
 
                 res.on('error', (err) => {
                     this.logger.error(`Legacy SSE: Connection error sessionId=${sessionId}`, err);
                     clearInterval(heartbeatInterval);
                     delete this.legacyTransports[sessionId];
-                    this.sessionMetadata.delete(sessionId);
-                    this.cleanupServerForSession(sessionId); // Clean up the per-session server
+                    this.retireSession(sessionId);
                 });
 
                 // Create per-session McpServer and connect to transport
@@ -509,6 +624,10 @@ export class McpService {
             if (!transport) {
                 res.status(400).json({ error: `No transport found for sessionId ${sessionId}` });
                 return;
+            }
+
+            if (this.isInitializeRequest(req.body)) {
+                this.setClientInfo(sessionId, clientInfoFromInitialize(req.body));
             }
 
             // Track activity
@@ -1064,6 +1183,7 @@ export class McpService {
                 this.httpServer = server;
                 this.activeBindAddress = bindAddress;
                 this.isRunning = true;
+                this.startReaper();
                 const advertised = this.getAdvertisedHost();
                 this.logger.info(`MCP server started on ${bindAddress}:${serverPort}`);
                 this.logger.info(`  Streamable HTTP: http://${advertised}:${serverPort}/mcp`);
@@ -1191,6 +1311,8 @@ export class McpService {
             this.streamableTransports = {};
 
             this.sessionMetadata.clear();
+            this.lifecycle.clear();
+            this.stopReaper();
 
             // Clear all per-session servers
             this.sessionServers = {};
@@ -1267,10 +1389,15 @@ export class McpService {
         startTime: number,
         lastActive: number,
         lastActivity: string,
-        history: string[] // Last 10 activities
+        history: string[], // Last 10 activities
+        clientName?: string,
+        clientVersion?: string,
+        /** Re-created for a returning client after its session had been closed */
+        revived?: boolean
     }>();
 
     private trackActivity(sessionId: string, activity: string) {
+        this.lifecycle.touch(sessionId);
         const meta = this.sessionMetadata.get(sessionId);
         if (meta) {
             meta.lastActive = Date.now();
@@ -1319,10 +1446,9 @@ export class McpService {
             found = true;
         }
 
-        this.sessionMetadata.delete(sessionId);
         // Release the per-session McpServer as well - for legacy transports the
         // SSE 'close' event may not fire here, which previously leaked the server
-        this.cleanupServerForSession(sessionId);
+        this.retireSession(sessionId);
         return found;
     }
 }

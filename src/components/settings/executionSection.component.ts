@@ -8,6 +8,39 @@ import { SECTION_STYLES } from './settingsStyles';
 @Component({
   selector: 'mcp-settings-execution',
   template: `
+    <h4 class="group-title">{{ t('mcp.group.activity') }}</h4>
+    <div class="form-line">
+      <div class="header">
+        <div class="title">{{ t('mcp.activity.showIndicators') }}</div>
+        <div class="description">{{ t('mcp.activity.showIndicators.desc') }}</div>
+      </div>
+      <toggle [(ngModel)]="ctx.mcp.activity.showIndicators" (ngModelChange)="ctx.save()"></toggle>
+    </div>
+    <div class="form-line">
+      <div class="header">
+        <div class="title">{{ t('mcp.activity.lockInput') }}</div>
+        <div class="description">{{ t('mcp.activity.lockInput.desc') }}</div>
+      </div>
+      <toggle [(ngModel)]="ctx.mcp.activity.lockInput" (ngModelChange)="ctx.save()"></toggle>
+    </div>
+    <div class="form-line" [class.is-off]="!ctx.mcp.activity.showIndicators">
+      <div class="header">
+        <div class="title">{{ t('mcp.activity.recentSeconds') }}</div>
+        <div class="description">{{ t('mcp.activity.recentSeconds.desc') }}</div>
+      </div>
+      <div class="unit-input">
+        <input type="number" class="form-control" [(ngModel)]="ctx.mcp.activity.recentSeconds" min="0" max="3600" step="5" (change)="ctx.save()">
+        <span class="unit">{{ t('mcp.common.sec') }}</span>
+      </div>
+    </div>
+    <div class="form-line" *ngIf="dockSupported">
+      <div class="header">
+        <div class="title">{{ t('mcp.activity.dockBadge') }}</div>
+        <div class="description">{{ t('mcp.activity.dockBadge.desc') }}</div>
+      </div>
+      <toggle [(ngModel)]="ctx.mcp.activity.dockBadge" (ngModelChange)="ctx.save()"></toggle>
+    </div>
+
     <h4 class="group-title">{{ t('mcp.group.focus') }}</h4>
     <div class="form-line">
       <div class="header">
@@ -129,6 +162,7 @@ export class McpExecutionSectionComponent implements OnInit {
   readonly ruleModes = RULE_MODES;
   readonly lineEndings = LINE_ENDINGS;
   readonly templateEscapes = TEMPLATE_ESCAPES;
+  readonly dockSupported = typeof process !== 'undefined' && (process.platform === 'darwin' || process.platform === 'linux');
 
   constructor(public ctx: McpSettingsContext) { }
 

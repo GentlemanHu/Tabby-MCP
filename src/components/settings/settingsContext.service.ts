@@ -124,6 +124,12 @@ export class McpSettingsContext {
         mcp.sftp.maxDownloadSize ??= 10 * 1024 * 1024 * 1024;
         mcp.environmentDetection ??= { enabled: false, useEnhancedHeuristics: true, mode: 'heuristic' };
         mcp.authentication ??= { enabled: false, apiKeys: [] };
+        mcp.activity ??= {};
+        mcp.activity.showIndicators ??= true;
+        mcp.activity.lockInput ??= false;
+        mcp.activity.recentSeconds ??= 30;
+        mcp.activity.dockBadge ??= true;
+        mcp.sessionIdleMinutes ??= 10;
         mcp.pairProgrammingMode.confirmFileOperations ??= true;
         if (!mcp.bindAddress) {
             mcp.bindAddress = '127.0.0.1';

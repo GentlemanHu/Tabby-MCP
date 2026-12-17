@@ -170,7 +170,8 @@ function testTranslations() {
 
     const translatedSources = [
         ...componentFiles().map(read),
-        read('src/services/dialog.service.ts')
+        read('src/services/dialog.service.ts'),
+        read('src/services/mcpActivity.service.ts')
     ].join('\n');
     const usedKeys = new Set([
         ...Array.from(translatedSources.matchAll(/\bt\('([^']+)'/g), match => match[1]),
@@ -202,7 +203,9 @@ function testSettingsCoverAllOptions() {
         'sftp.enabled', "'maxFileSize'", "'maxUploadSize'", "'maxDownloadSize'", 'sftp.timeout',
         "'useStableIds'", "'includeProfileInfo'", "'includePid'", "'includeCwd'",
         "'pollInterval'", "'initialDelay'", "'sessionStableChecks'", "'sessionPollInterval'",
-        'ctx.mcp.enableLogging', 'ctx.mcp.logLevel', 'createApiKey', 'revokeApiKey'
+        'ctx.mcp.enableLogging', 'ctx.mcp.logLevel', 'createApiKey', 'revokeApiKey',
+        'activity.showIndicators', 'activity.lockInput', 'activity.recentSeconds', 'activity.dockBadge',
+        'ctx.mcp.sessionIdleMinutes'
     ];
     for (const binding of bindings) {
         assert.ok(ui.includes(binding), `Settings UI must still edit ${binding}`);
@@ -213,6 +216,19 @@ function testSettingsCoverAllOptions() {
         const lines = read(component).split('\n').length;
         assert.ok(lines <= 500, `${component} has ${lines} lines (limit 500)`);
     }
+}
+
+function testMultiClientSafety() {
+    const terminal = read('src/tools/terminal.ts');
+    assert.equal(/session\.tab\.sendInput\(/.test(terminal), false, 'Terminal writes must go through McpActivityService.send');
+    const exec = terminal.slice(terminal.indexOf("name: 'exec_command'"), terminal.indexOf('private resolveExecPlan('));
+    assert.match(exec, /this\.activity\.acquire\(/, 'exec_command must take the terminal before typing');
+    assert.match(exec, /lease\?\.release\(\)/, 'exec_command must release the terminal in finally');
+    const provider = read('src/services/mcpConfigProvider.ts');
+    assert.match(provider, /lockInput: false/, 'Input lock must stay opt-in');
+    assert.match(provider, /sessionIdleMinutes: 10/, 'Idle client sessions must be released by default');
+    const service = read('src/services/mcpService.ts');
+    assert.match(service, /openStreamableSession\(sessionId, req, !initializeRequest\)/, 'Unknown sessions must be resumed, not rejected');
 }
 
 function testPinnedSdkAndLockfile() {
@@ -263,6 +279,7 @@ const tests = [
     ['restored tabs and quick connect', testRestoredTabsAndQuickConnect],
     ['translation parity', testTranslations],
     ['settings cover every option', testSettingsCoverAllOptions],
+    ['multi-client safety', testMultiClientSafety],
     ['pinned MCP SDK', testPinnedSdkAndLockfile],
     ['timeout auto-abort', testTimeoutAutoAbort],
     ['stdio bridge syntax', testBridgeSyntax]

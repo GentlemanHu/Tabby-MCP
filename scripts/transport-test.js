@@ -246,6 +246,69 @@ async function main() {
         config.store.mcp.allowedHostnames = [];
     });
 
+    test('clients are named from initialize clientInfo', async () => {
+        const client = await connectStreamable(port);
+        const session = service.getSessions().find(item => item.clientName === 'transport-test');
+        assert.ok(session, 'the session must carry the client name');
+        assert.equal(service.describeClient(session.id).name, 'transport-test');
+        await client.close();
+    });
+
+    test('sessions left without DELETE are released, and a returning client resumes', async () => {
+        const sessions = [];
+        for (let i = 0; i < 5; i++) {
+            const init = await rawPost(port,
+                { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'leaky', version: '1' } } });
+            assert.equal(init.status, 200, init.text);
+            sessions.push(init.sessionId);
+        }
+        const open = () => service.getSessions().filter(item => sessions.includes(item.id)).length;
+        assert.equal(open(), 5);
+        config.store.mcp.sessionIdleMinutes = 0.0005; // 30 ms
+        await sleep(80);
+        service['reapIdleSessions']();
+        config.store.mcp.sessionIdleMinutes = 10;
+        assert.equal(open(), 0, 'idle sessions must be closed');
+
+        const headers = { 'mcp-session-id': sessions[0], 'mcp-protocol-version': '2025-03-26' };
+        const call = await rawPost(port, { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'echo', arguments: { text: 'back' } } }, headers);
+        assert.equal(call.status, 200, call.text);
+        assert.ok(call.text.includes('echo:back'), call.text);
+        const resumed = service.getSessions().find(item => item.id === sessions[0]);
+        assert.equal(resumed.revived, true);
+        assert.equal(resumed.clientName, 'leaky', 'a resumed session keeps the client name');
+        await service.closeSession(sessions[0]);
+    });
+
+    test('a session with an open event stream is never reaped', async () => {
+        const client = await connectStreamable(port);
+        await sleep(100); // let the client open its GET stream
+        const id = client.transport?.sessionId || client._transport?.sessionId;
+        assert.ok(id, 'client must have a session id');
+        config.store.mcp.sessionIdleMinutes = 0.0005;
+        await sleep(80);
+        service['reapIdleSessions']();
+        config.store.mcp.sessionIdleMinutes = 10;
+        assert.ok(service.getSessions().some(item => item.id === id), 'a connected client must keep its session');
+        await client.close();
+    });
+
+    test('an SDK client keeps working after the server restarts (Tabby restart)', async () => {
+        const client = await connectStreamable(port);
+        await client.callTool({ name: 'echo', arguments: { text: 'one' } });
+        await service.stopServer();
+        await service.startServer(port);
+        await sleep(300); // let the client's connection pool notice the closed sockets
+        const result = await client.callTool({ name: 'echo', arguments: { text: 'two' } });
+        assert.equal(result.content[0].text, 'echo:two');
+        await client.close();
+    });
+
+    test('unknown session ids that are not usable are still rejected', async () => {
+        const bad = await rawPost(port, { jsonrpc: '2.0', id: 1, method: 'ping' }, { 'mcp-session-id': 'short', 'mcp-protocol-version': '2025-03-26' });
+        assert.equal(bad.status, 404, bad.text);
+    });
+
     test('API key authentication', async () => {
         const secret = await service.createApiKey('test');
         config.store.mcp.authentication.enabled = true;

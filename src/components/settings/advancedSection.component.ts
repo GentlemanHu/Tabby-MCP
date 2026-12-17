@@ -7,6 +7,18 @@ import { SECTION_STYLES } from './settingsStyles';
 @Component({
   selector: 'mcp-settings-advanced',
   template: `
+    <h4 class="group-title">{{ t('mcp.group.clientSessions') }}</h4>
+    <div class="form-line">
+      <div class="header">
+        <div class="title">{{ t('mcp.sessions.idleMinutes') }}</div>
+        <div class="description">{{ t('mcp.sessions.idleMinutes.desc') }}</div>
+      </div>
+      <div class="unit-input">
+        <input type="number" class="form-control" [(ngModel)]="ctx.mcp.sessionIdleMinutes" min="0" max="1440" step="1" (change)="ctx.save()">
+        <span class="unit">{{ t('mcp.common.min') }}</span>
+      </div>
+    </div>
+
     <h4 class="group-title">{{ t('mcp.sessionTracking.title') }}</h4>
     <div class="form-line" *ngFor="let item of trackingItems">
       <div class="header">

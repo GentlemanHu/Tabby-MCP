@@ -6,6 +6,7 @@ import { BaseToolCategory } from './base-tool-category';
 import { McpLoggerService } from '../services/mcpLogger.service';
 import { McpTool } from '../types/types';
 import { TerminalToolCategory } from './terminal';
+import { ActivityClient, McpActivityService } from '../services/mcpActivity.service';
 
 /**
  * Tab Management Tools Category - Comprehensive tab and profile management
@@ -19,7 +20,8 @@ export class TabManagementToolCategory extends BaseToolCategory {
         logger: McpLoggerService,
         private config: ConfigService,
         private profilesService: ProfilesService,
-        @Inject(forwardRef(() => TerminalToolCategory)) private terminalTools: TerminalToolCategory
+        @Inject(forwardRef(() => TerminalToolCategory)) private terminalTools: TerminalToolCategory,
+        private activity: McpActivityService
     ) {
         super(logger);
         this.initializeTools();
@@ -318,10 +320,22 @@ export class TabManagementToolCategory extends BaseToolCategory {
         };
     }
 
+    /** Remember that an MCP client opened these terminals (shown in the tab, reported by get_session_list). */
+    private markOpenedTerminals(tab: BaseTabComponent, context: any): void {
+        const client = McpActivityService.clientOf(context);
+        const terminals = tab instanceof SplitTabComponent ? tab.getAllTabs() : [tab];
+        for (const terminal of terminals) {
+            if (terminal instanceof BaseTerminalTabComponent) {
+                this.activity.markOpened(terminal, client);
+            }
+        }
+    }
+
     private async openProfileTabAndBuildResponse(
         profile: any,
         params: { waitForReady?: boolean; timeout?: number },
-        sourceLabel: 'open_profile' | 'quick_connect'
+        sourceLabel: 'open_profile' | 'quick_connect',
+        client: ActivityClient
     ): Promise<any> {
         const timeout = params?.timeout ?? 30000;
 
@@ -344,6 +358,7 @@ export class TabManagementToolCategory extends BaseToolCategory {
         let sessionId: string | undefined;
         if (tab instanceof BaseTerminalTabComponent) {
             sessionId = this.terminalTools.getOrCreateSessionId(tab);
+            this.activity.markOpened(tab, client);
             this.logger.debug(`[${sourceLabel}] SessionId assigned: ${sessionId}`);
         }
 
@@ -615,7 +630,7 @@ Tab targeting: tabId (stable, recommended) > tabIndex (legacy) > title (partial 
             schema: z.object({
                 tabIndex: z.number().optional().describe('Index of the tab to duplicate (default: active tab)')
             }),
-            handler: async (params: { tabIndex?: number }) => {
+            handler: async (params: { tabIndex?: number }, context?: any) => {
                 const { tabIndex } = params;
 
                 let tab: BaseTabComponent | null;
@@ -639,6 +654,7 @@ Tab targeting: tabId (stable, recommended) > tabIndex (legacy) > title (partial 
                 const newTab = await this.app.duplicateTab(tab);
 
                 if (newTab) {
+                    this.markOpenedTerminals(newTab, context);
                     this.logger.info(`Duplicated tab: ${tab.title}`);
                     return {
                         content: [{ type: 'text', text: JSON.stringify({ success: true, message: `Duplicated tab: ${tab.title}`, newTabIndex: this.app.tabs.indexOf(newTab) }) }]
@@ -810,7 +826,7 @@ NOTE: This opens a NEW tab. For existing connections, use get_session_list + exe
                 waitForReady: z.boolean().optional().describe('Wait for connection (default: true for SSH, false for local)'),
                 timeout: z.number().optional().describe('Timeout in ms when waiting (default: 30000)')
             }),
-            handler: async (params: { profileId?: string; profileName?: string; waitForReady?: boolean; timeout?: number }) => {
+            handler: async (params: { profileId?: string; profileName?: string; waitForReady?: boolean; timeout?: number }, context?: any) => {
                 // Debug: log received params to diagnose parameter passing issues
                 this.logger.info(`[open_profile] Received params: ${JSON.stringify(params)}`);
 
@@ -855,7 +871,7 @@ NOTE: This opens a NEW tab. For existing connections, use get_session_list + exe
                         };
                     }
 
-                    return await this.openProfileTabAndBuildResponse(profile, params, 'open_profile');
+                    return await this.openProfileTabAndBuildResponse(profile, params, 'open_profile', McpActivityService.clientOf(context));
                 } catch (error: any) {
                     this.logger.error('[open_profile] Error:', error);
                     return {
@@ -933,7 +949,7 @@ Examples:
                 waitForReady: z.boolean().optional().describe('Wait for connection readiness (default: true for SSH, false for most others)'),
                 timeout: z.number().optional().describe('Timeout in ms when waiting (default: 30000)')
             }),
-            handler: async (params: { query: string; protocol?: 'auto' | 'ssh' | 'telnet' | 'socket' | 'serial'; waitForReady?: boolean; timeout?: number }) => {
+            handler: async (params: { query: string; protocol?: 'auto' | 'ssh' | 'telnet' | 'socket' | 'serial'; waitForReady?: boolean; timeout?: number }, context?: any) => {
                 // Debug: log received params
                 this.logger.debug(`quick_connect received params: ${JSON.stringify(params)}`);
 
@@ -993,7 +1009,7 @@ Examples:
                     }
 
                     profile.type = profile.type || resolution.resolvedProtocol;
-                    return await this.openProfileTabAndBuildResponse(profile, params, 'quick_connect');
+                    return await this.openProfileTabAndBuildResponse(profile, params, 'quick_connect', McpActivityService.clientOf(context));
                 } catch (error: any) {
                     this.logger.error('Error with quick connect:', error);
                     return {
@@ -1018,7 +1034,7 @@ The active tab must be inside a SplitTabComponent, or be a terminal that can be 
                     .describe('Split direction: right/left/top/bottom (or r/l/t/b), or horizontal/vertical'),
                 ratio: z.number().optional().describe('Split ratio (0.1 to 0.9, default: 0.5) - not yet implemented')
             }),
-            handler: async (params: { direction: string; ratio?: number }) => {
+            handler: async (params: { direction: string; ratio?: number }, context?: any) => {
                 const { direction } = params;
 
                 // Map direction to SplitDirection ('t', 'r', 'b', 'l')
@@ -1069,6 +1085,7 @@ The active tab must be inside a SplitTabComponent, or be a terminal that can be 
                         if (focusedPane) {
                             const newTab = await (splitTab as any).splitTab(focusedPane, splitDir);
                             if (newTab) {
+                                this.markOpenedTerminals(newTab, context);
                                 this.logger.info(`Split pane ${splitDir} in SplitTabComponent`);
                                 return {
                                     content: [{
@@ -1090,6 +1107,7 @@ The active tab must be inside a SplitTabComponent, or be a terminal that can be 
                         const splitTab = parent as SplitTabComponent;
                         const newTab = await (splitTab as any).splitTab(activeTab, splitDir);
                         if (newTab) {
+                            this.markOpenedTerminals(newTab, context);
                             this.logger.info(`Split tab ${splitDir} (parent is SplitTabComponent)`);
                             return {
                                 content: [{
@@ -1108,6 +1126,7 @@ The active tab must be inside a SplitTabComponent, or be a terminal that can be 
                     // This is the fallback for tabs that are not yet in a SplitTabComponent
                     const newTab = await this.app.duplicateTab(activeTab);
                     if (newTab) {
+                        this.markOpenedTerminals(newTab, context);
                         this.logger.info(`Created new tab (split not available for this tab type)`);
                         return {
                             content: [{

@@ -293,6 +293,8 @@ npm run build
 | 审批 | 结对编程模式 | 运行命令、原始输入和键盘交互式认证前弹出审批 | true |
 | 审批 | 敏感 SFTP 操作前询问 | 审批同样适用于 SFTP 读取、写入、传输、删除、重命名和新建目录 | true |
 | 审批 | 询问时播放提示音 | 桌面版 Tabby 弹出审批时播放系统提示音 | false |
+| 执行 | AI 活动 | AI 运行命令时显示边框、带「停止」的状态标签和标签页进度条；AI 用过（30 秒）或打开的终端显示标记；Dock 角标 | 开启 |
+| 执行 | AI 运行命令时忽略我的输入 | 命令结束前丢弃该终端里的按键和粘贴 | false |
 | 执行 | 后台运行命令 | 运行命令时不切换标签页 | false |
 | 执行 | 运行命令时切换到对应终端 | 关闭后台执行时选中目标标签页 | true |
 | 执行 | 在后台启动恢复的标签页 | 允许 `exec_command` / `send_input` 在不切换标签页的情况下启动启动时恢复的标签页 | false |
@@ -301,6 +303,7 @@ npm run build
 | 执行 | 环境探测 | 暴露 `get_session_environment` | false |
 | 执行 | 流式捕获（Beta） | 捕获输出流而不是屏幕缓冲区 | false |
 | SFTP | SFTP 工具 | 启用 SFTP 工具及其大小上限和超时 | true |
+| 高级 | 空闲客户端会话关闭时间 | 释放未断开就离开的客户端会话，客户端回来时自动恢复（0 = 永不） | 10 分钟 |
 | 高级 | 会话跟踪、时序、日志 | 稳定 UUID、会话信息、轮询间隔、日志级别、查看/导出日志 | — |
 | 更新日志 | — | 当前版本、历史版本以及可用更新的更新内容 | — |
 | （配置文件） | 直连工具 API | 兼容端点 `/api/tool/:name`（`mcp.directToolApi.enabled`） | false |
@@ -406,6 +409,8 @@ npm run build
 - 设置中可查看更新日志，包括当前版本到可用更新之间的全部变化。
 - `Host` / `Origin` 检查支持 **允许的主机名**，JSON-RPC id 超过 2^53 时原样返回（[PR #21](https://github.com/GentlemanHu/Tabby-MCP/pull/21)，感谢 [@Ox0400](https://github.com/Ox0400)）。使用这类 id 的取消请求和进度令牌同样可用，携带这类 id 的响应不再被截断。
 - `@modelcontextprotocol/sdk` 升级到 1.32.2。SDK 仍然要求每个服务器实例只连接一个 transport，因此每个 MCP 会话继续使用独立的服务器。
+- 多个 AI 客户端可以安全共用 Tabby（[Issue #22](https://github.com/GentlemanHu/Tabby-MCP/issues/22)）：同一终端一次只运行一条命令（其他调用等待或返回 `busy`）；AI 运行命令时终端显示边框和带「停止」的状态标签；AI 用过或打开的终端有标记；`get_session_list` 返回 `aiActivity`；可选输入锁定和 Dock 角标。
+- 客户端会话不再堆积：空闲 10 分钟的会话会被释放，客户端回来时（包括 Tabby 重启后）自动恢复。
 
 ### v1.9.0 (2026-12-09)
 

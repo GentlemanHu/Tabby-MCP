@@ -1,4 +1,6 @@
-import { Component } from '@angular/core';
+import { Component, OnDestroy, OnInit } from '@angular/core';
+import { Subscription } from 'rxjs';
+import { McpActivityService } from '../../services/mcpActivity.service';
 import { McpSettingsContext } from './settingsContext.service';
 import { SECTION_STYLES } from './settingsStyles';
 
@@ -41,6 +43,14 @@ import { SECTION_STYLES } from './settingsStyles';
     </div>
 
     <h4 class="group-title">{{ t('mcp.overview.activity') }}</h4>
+    <div class="ai-tabs">
+      <div class="ai-tab" *ngFor="let row of rows">
+        <span class="ai-dot" [class.busy]="row.runningForMs !== undefined"></span>
+        <span class="ai-title">{{ row.title }}</span>
+        <span class="muted">{{ row.client }} · {{ row.tool }} · {{ formatAge(row) }}</span>
+      </div>
+      <div class="muted small" *ngIf="!rows.length">{{ t('mcp.overview.noAiTabs') }}</div>
+    </div>
     <div class="row-actions">
       <button type="button" class="btn btn-secondary" (click)="monitor.openConnections()">
         {{ t('mcp.monitor.connections') }}
@@ -66,16 +76,39 @@ import { SECTION_STYLES } from './settingsStyles';
       margin: 0; padding: 0.75rem; border-radius: 6px; font-size: 0.82em;
       background: rgba(0, 0, 0, 0.25); overflow-x: auto;
     }
+    .ai-tabs { margin-bottom: 0.75rem; }
+    .ai-tab { display: flex; align-items: center; gap: 0.6rem; padding: 0.3rem 0; }
+    .ai-dot { width: 8px; height: 8px; border-radius: 50%; background: rgba(128, 128, 128, 0.6); flex: 0 0 auto; }
+    .ai-dot.busy { background: var(--theme-primary, var(--bs-primary, #4a8af4)); }
+    .ai-title { max-width: 18rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .count {
       display: inline-block; min-width: 1.4em; margin-left: 0.35rem; padding: 0 0.35em;
       border-radius: 999px; background: rgba(128, 128, 128, 0.3); font-size: 0.8em;
     }
   `]
 })
-export class McpOverviewSectionComponent {
+export class McpOverviewSectionComponent implements OnInit, OnDestroy {
   busy = false;
+  rows: ReturnType<McpActivityService['snapshot']> = [];
+  private activitySub?: Subscription;
 
-  constructor(public ctx: McpSettingsContext) { }
+  constructor(public ctx: McpSettingsContext, private activity: McpActivityService) { }
+
+  ngOnInit(): void {
+    this.rows = this.activity.snapshot();
+    this.activitySub = this.activity.changed$.subscribe(() => { this.rows = this.activity.snapshot(); });
+  }
+
+  ngOnDestroy(): void {
+    this.activitySub?.unsubscribe();
+  }
+
+  formatAge(row: { runningForMs?: number; lastUsedMsAgo?: number }): string {
+    const ms = row.runningForMs ?? row.lastUsedMsAgo ?? 0;
+    const seconds = Math.floor(ms / 1000);
+    const text = seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+    return row.runningForMs !== undefined ? text : this.t('mcp.overview.ago', { time: text });
+  }
 
   t(key: string, params?: Record<string, string | number>): string {
     return this.ctx.t(key, params);

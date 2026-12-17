@@ -13,14 +13,23 @@ All notable changes to Tabby-MCP will be documented in this file.
 - `@modelcontextprotocol/sdk` 1.25.2 → 1.32.2. The SDK still allows one transport per server instance (it now throws on a second `connect()`), so every MCP session keeps its own server. SDK issue #1459, which the per-session servers originally worked around, is fixed upstream.
 
 ### ✨ Added
+- **Several AI clients can share Tabby safely** ([Issue #22](https://github.com/GentlemanHu/Tabby-MCP/issues/22)):
+  - One command at a time per terminal. A second `exec_command` in a terminal that is running one (from the same or another client) waits for it instead of interleaving keystrokes and output; if it cannot start within its timeout it returns `busy: true` with `heldBy` (client, tool, running time). `send_input` from another client waits up to 15 s; `abort_command` never waits.
+  - While an AI command runs, the terminal gets a frame, a status chip (client name, tool, elapsed time, **Stop**) and the tab progress bar. Afterwards a quiet marker shows which client used the terminal (30 s by default), and terminals opened by an AI client keep a small `AI` tag. Client names come from the MCP `initialize` request (e.g. Claude Code, Codex).
+  - `get_session_list` reports `aiActivity` (busy, last used by, opened by) so clients can pick a free terminal.
+  - Optional: ignore your own typing and pastes in a terminal while an AI command runs there (**Let me type** on the chip unlocks it at once). Off by default.
+  - The number of busy terminals on the Dock icon (macOS) or launcher icon (Linux, where supported).
+  - All of it in Settings → MCP → Execution → AI activity; the overview lists the terminals AI clients are using.
 - **Release notes** in settings: the notes of the installed version and earlier versions, and, when an update is available, everything between the installed and the new version, read from the release's `CHANGELOG.md` on GitHub. Links open in the system browser.
 - **Allowed hostnames** ([PR #21](https://github.com/GentlemanHu/Tabby-MCP/pull/21), thanks [@Ox0400](https://github.com/Ox0400)): extra DNS names accepted in `Host` and `Origin` headers, for example behind a reverse proxy (Settings → MCP → Connection, empty by default). Loopback and IP literals are accepted as before. Settings warn when names are listed and no API key is required.
 
 ### 🐛 Fixed
+- **Client sessions piled up** (hundreds of "connections" after a few days): many clients exit without closing their MCP session (the SDK client's `close()` sends no DELETE; killed processes, restarts and sleep never do), so each one stayed in memory with its own server. Sessions with no open stream and no request for 10 minutes are now released (Settings → MCP → Advanced, 0 = never). A client that comes back with the same session id, including after Tabby restarts, gets its session resumed transparently instead of a "Session not found" error that some clients only recover from by restarting.
 - **JSON-RPC ids above 2^53** ([PR #21](https://github.com/GentlemanHu/Tabby-MCP/pull/21), thanks [@Ox0400](https://github.com/Ox0400)): clients that use nanosecond timestamps as ids get the exact id back instead of a validation error. Such ids are also understood in `notifications/cancelled` and as progress tokens, so cancelling those requests reaches the tool. Responses with a restored id are no longer cut short by a stale `Content-Length`.
 
 ### 🧪 Tests
 - `scripts/transport-test.js` runs the real MCP service over Streamable HTTP and legacy SSE: concurrent sessions, client cancellation, ids above 2^53, the Host allow-list and API keys.
+- `scripts/activity-test.js` covers waiting for a busy terminal, cancellation, the input lock and Stop; the transport test covers releasing idle sessions, resuming them and an SDK client surviving a server restart.
 - `scripts/changelog-test.js` checks that every release has a changelog entry and that release notes render safely.
 - The smoke test fails if a setting that existed before the redesign can no longer be edited.
 

@@ -67,7 +67,17 @@ export class McpConfigProvider extends ConfigProvider {
             // Opt-in: a long command that outlives a short timeout (package install, build) keeps running.
             autoAbortOnTimeout: false,
             // Per tab/profile execution rules for exec_command (Issue #18); empty = auto detection only
-            execRules: []
+            execRules: [],
+            // Close Streamable HTTP sessions whose client left without DELETE (no open stream, no
+            // requests for this long). A returning client resumes its session transparently. 0 = never.
+            sessionIdleMinutes: 10,
+            // Show which tabs AI clients are using (Issue #22)
+            activity: {
+                showIndicators: true,       // frame, status chip and tab progress while an AI command runs
+                lockInput: false,           // ignore typing/paste in a tab while an AI command runs there
+                recentSeconds: 30,          // keep a quiet "used by" marker after the AI's last action
+                dockBadge: true             // macOS Dock / Linux launcher badge with the number of busy tabs
+            }
         }
     };
 }

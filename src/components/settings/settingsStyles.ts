@@ -38,6 +38,7 @@ export const SECTION_STYLES = `
     padding: 0.85rem 1rem;
   }
   .row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+  .btn { white-space: nowrap; }
   .mono { font-family: var(--bs-font-monospace, monospace); }
   .muted { opacity: 0.6; }
   .tag {
