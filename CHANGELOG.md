@@ -6,12 +6,13 @@ All notable changes to Tabby-MCP will be documented in this file.
 
 Published to GitHub and npm. No setting was renamed or removed: existing configurations keep working without changes.
 
-Protocol: Streamable HTTP negotiates MCP 2024-11-05 through 2025-11-25 (`@modelcontextprotocol/sdk` 1.32.2, the 1.x line). The stateless 2026-07-28 revision comes with the 2.x SDK packages; clients that support both eras keep working with this server, clients that speak only 2026-07-28 do not yet.
+Protocol: the `/mcp` endpoint is dual-era. **MCP 2026-07-28** (stateless; protocol version and client info travel with every request, `server/discover`) is served by the official SDK v2 (`@modelcontextprotocol/server` 2.5.0 with `@modelcontextprotocol/node` 2.1.2); `initialize`-based clients (2024-11-05 – 2025-11-25) keep their sessions on `@modelcontextprotocol/sdk` 1.32.2. The SDK's `isLegacyRequest` decides per request, so 2026-only, 2025-only and dual-era clients all connect. Legacy SSE (`/sse`) is unchanged.
 
 ### 🎨 Changed
 - **Settings → MCP redesigned.** One tab per topic instead of a single long page: **Overview** (server state, start/stop, endpoints with copy buttons, client configuration, connection and transfer monitors), **Connection** (port, listen address, allowed hostnames, start on launch, API keys with creation date and last use), **Approvals**, **Execution** (background execution, terminal focus, restored tabs, timeout abort, rules per tab, environment detection, stream capture), **SFTP**, **Advanced** (session tracking, timing, logging) and **Release notes**. Rows use Tabby's own layout and switches. Options that depend on another one stay visible and are dimmed while it is off. Warnings appear only in risky states. The last opened tab is remembered.
 - **Switch to the terminal that runs a command** moved from Pair Programming to Execution: it applies whether or not approvals are on, and only while background execution is off.
 - **Listen address** offers `127.0.0.1`, `0.0.0.0` or a specific address.
+- zod 3 → 4 (bundled; SDK v2 needs zod ≥ 4.2 to keep parameter descriptions).
 - `@modelcontextprotocol/sdk` 1.25.2 → 1.32.2. The SDK still allows one transport per server instance (it now throws on a second `connect()`), so every MCP session keeps its own server. SDK issue #1459, which the per-session servers originally worked around, is fixed upstream.
 
 ### ✨ Added
@@ -35,6 +36,7 @@ Protocol: Streamable HTTP negotiates MCP 2024-11-05 through 2025-11-25 (`@modelc
 
 ### 🧪 Tests
 - `scripts/transport-test.js` runs the real MCP service over Streamable HTTP and legacy SSE: concurrent sessions, client cancellation, ids above 2^53, the Host allow-list and API keys.
+- The transport test also connects SDK v2 clients pinned to 2026-07-28, in auto mode and pinned to the 2025 era, and checks cancellation, exact ids above 2^53, `server/discover`, API keys and Host checks on the 2026-07-28 path.
 - `scripts/activity-test.js` covers waiting for a busy terminal, cancellation, the input lock and Stop; the transport test covers releasing idle sessions, resuming them and an SDK client surviving a server restart.
 - `scripts/changelog-test.js` checks that every release has a changelog entry and that release notes render safely.
 - The smoke test fails if a setting that existed before the redesign can no longer be edited.

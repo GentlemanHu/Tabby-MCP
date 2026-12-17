@@ -245,6 +245,15 @@ function testPinnedSdkAndLockfile() {
         assert.ok(lockfile.packages[`node_modules/${dependency}`], `Missing SDK dependency lock entry: ${dependency}`);
     }
     assert.ok(packageJson.files.includes('scripts/stdio-bridge.js'), 'The published package must include the STDIO bridge');
+    // MCP 2026-07-28 is served by the SDK v2 packages; they need zod >= 4.2 to keep parameter descriptions.
+    for (const [name, version] of [['@modelcontextprotocol/server', '2.5.0'], ['@modelcontextprotocol/node', '2.1.2']]) {
+        assert.equal(packageJson.devDependencies[name], version, `${name} must be pinned`);
+        assert.equal(lockfile.packages[`node_modules/${name}`].version, version, `Lockfile ${name} must match package.json`);
+    }
+    assert.match(packageJson.devDependencies.zod, /^\^4\.([2-9]|\d{2,})/, 'zod must be >= 4.2 for SDK v2 schemas');
+    const service = read('src/services/mcpService.ts');
+    assert.match(service, /modern\.accepts\(req, req\.body\)/, '/mcp must route 2026-07-28 requests to the SDK v2 handler');
+    assert.match(read('src/services/modernEndpoint.ts'), /legacy: 'reject'/, '2025-era traffic must stay on the session wiring');
 }
 
 function testBridgeSyntax() {

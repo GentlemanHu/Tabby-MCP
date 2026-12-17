@@ -173,7 +173,7 @@ npm run build
 
 ## 🔌 连接 AI 客户端
 
-Tabby MCP 通过 **Streamable HTTP** 在 `http://127.0.0.1:3001/mcp` 提供 MCP 服务，与每个客户端协商 2024-11-05 至 2025-11-25 的协议版本。**设置 → MCP → 概览** 中可以看到地址并复制客户端配置。需要 API key 时，请携带 `Authorization: Bearer <key>`。
+Tabby MCP 通过 **Streamable HTTP** 在 `http://127.0.0.1:3001/mcp` 提供 MCP 服务，同时支持两代协议：**2026-07-28**（当前版本：无状态，每个请求自带版本和客户端信息）由官方 SDK v2 处理；**2024-11-05 至 2025-11-25**（`initialize` 握手加会话）服务较早的客户端。每个请求由 SDK 自带的分类器路由，客户端会用上它支持的最新协议。**设置 → MCP → 概览** 中可以看到地址并复制客户端配置。需要 API key 时，请携带 `Authorization: Bearer <key>`。
 
 可以同时连接多个客户端：每个客户端有独立会话，同一终端的命令依次执行，Tabby 会显示哪个客户端正在使用哪个终端。
 
@@ -266,7 +266,7 @@ url = "http://127.0.0.1:3001/mcp"
 
 | 端点 | URL | 协议版本 |
 |------|-----|----------|
-| Streamable HTTP | `http://127.0.0.1:3001/mcp` | 2024-11-05 – 2025-11-25（推荐） |
+| Streamable HTTP | `http://127.0.0.1:3001/mcp` | 2026-07-28 以及 2024-11-05 – 2025-11-25（推荐） |
 | Legacy SSE | `http://127.0.0.1:3001/sse` | 2024-11-05 |
 | 健康检查 | `http://127.0.0.1:3001/health` | - |
 | 服务器信息 | `http://127.0.0.1:3001/info` | - |
@@ -482,7 +482,7 @@ url = "http://127.0.0.1:3001/mcp"
 - 设置 → MCP 改为标签页：概览、连接、审批、执行、SFTP、高级和更新日志。设置行使用 Tabby 自带的布局和开关；依赖其他选项的设置在上级关闭时变暗；只有存在风险时才显示警告。
 - 设置中可查看更新日志（Tabby 为中文时显示中文），包括当前版本到可用更新之间的全部变化；新增 **检查更新** 和 **切换版本**（可安装任意已发布版本，例如回退）。
 - `Host` / `Origin` 检查支持 **允许的主机名**，JSON-RPC id 超过 2^53 时原样返回（[PR #21](https://github.com/GentlemanHu/Tabby-MCP/pull/21)，感谢 [@Ox0400](https://github.com/Ox0400)）。使用这类 id 的取消请求和进度令牌同样可用，携带这类 id 的响应不再被截断。
-- `@modelcontextprotocol/sdk` 升级到 1.32.2。SDK 仍然要求每个服务器实例只连接一个 transport，因此每个 MCP 会话继续使用独立的服务器。
+- 同一端点同时支持 MCP **2026-07-28**（无状态）和 2025 代协议：2026-07-28 请求由官方 SDK v2（`@modelcontextprotocol/server` 2.5.0）处理，基于 `initialize` 的客户端继续使用会话（`@modelcontextprotocol/sdk` 1.32.2）。zod 升级到 4。
 - 多个 AI 客户端可以安全共用 Tabby（[Issue #22](https://github.com/GentlemanHu/Tabby-MCP/issues/22)）：同一终端一次只运行一条命令（其他调用等待或返回 `busy`）；AI 运行命令时终端显示边框和带「停止」的状态标签；AI 用过或打开的终端有标记；`get_session_list` 返回 `aiActivity`；可选输入锁定和 Dock 角标。
 - 客户端会话不再堆积：空闲 10 分钟的会话会被释放，客户端回来时（包括 Tabby 重启后）自动恢复。
 - 概览列出正在被 AI 客户端使用的终端，点击即可切换过去。

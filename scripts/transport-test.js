@@ -116,8 +116,16 @@ async function main() {
             {
                 name: 'echo',
                 description: 'Echo text back',
-                schema: z.object({ text: z.string() }),
+                schema: z.object({ text: z.string().describe('Text to echo back') }),
                 handler: async ({ text }) => ({ content: [{ type: 'text', text: `echo:${text}` }] })
+            },
+            {
+                name: 'whoami',
+                description: 'Report the calling client as seen by tool handlers',
+                schema: z.object({}),
+                handler: async (_params, extra) => ({
+                    content: [{ type: 'text', text: JSON.stringify({ client: extra?.mcpClient?.name, era: extra?.protocolEra || 'legacy' }) }]
+                })
             },
             {
                 name: 'slow',
@@ -170,7 +178,9 @@ async function main() {
     test('streamable HTTP: initialize, list and call tools', async () => {
         const client = await connectStreamable(port);
         const { tools } = await client.listTools();
-        assert.deepEqual(tools.map(t => t.name).sort(), ['echo', 'slow']);
+        assert.deepEqual(tools.map(t => t.name).sort(), ['echo', 'slow', 'whoami']);
+        const echo = tools.find(t => t.name === 'echo');
+        assert.equal(echo.inputSchema.properties.text.description, 'Text to echo back', 'parameter descriptions must survive (zod 4)');
         const result = await client.callTool({ name: 'echo', arguments: { text: 'hi' } });
         assert.equal(result.content[0].text, 'echo:hi');
         await client.close();
@@ -347,6 +357,87 @@ async function main() {
         try {
             await runBridge([], { TABBY_MCP_API_KEY: secret });
             await runBridge(['--api-key', secret], { TABBY_MCP_API_KEY: '' });
+        } finally {
+            config.store.mcp.authentication.enabled = false;
+        }
+    });
+
+    test('MCP 2026-07-28 clients are served statelessly by SDK v2 (dual-era endpoint)', async () => {
+        const { Client: ModernClient, StreamableHTTPClientTransport: ModernTransport } = require('@modelcontextprotocol/client');
+        for (const mode of [{ pin: '2026-07-28' }, 'auto']) {
+            const client = new ModernClient({ name: 'modern-test', version: '2.0.0' }, { versionNegotiation: { mode } });
+            await client.connect(new ModernTransport(new URL(`http://127.0.0.1:${port}/mcp`)));
+            assert.equal(client.getProtocolEra(), 'modern', `mode ${JSON.stringify(mode)} must negotiate the modern era`);
+            assert.equal(client.getNegotiatedProtocolVersion(), '2026-07-28');
+            const { tools } = await client.listTools();
+            assert.deepEqual(tools.map(t => t.name).sort(), ['echo', 'slow', 'whoami']);
+            assert.equal(tools.find(t => t.name === 'echo').inputSchema.properties.text.description, 'Text to echo back');
+            const echo = await client.callTool({ name: 'echo', arguments: { text: 'modern' } });
+            assert.equal(echo.content[0].text, 'echo:modern');
+            const who = JSON.parse((await client.callTool({ name: 'whoami', arguments: {} })).content[0].text);
+            assert.deepEqual(who, { client: 'modern-test', era: 'modern' });
+            await client.close();
+        }
+        assert.ok(service.getSessions().some(item => item.id === 'modern:modern-test' && item.type === 'modern'),
+            '2026-07-28 clients appear in the connection monitor');
+    });
+
+    test('SDK v2 clients pinned to the 2025 era still get sessions', async () => {
+        const { Client: ModernClient, StreamableHTTPClientTransport: ModernTransport } = require('@modelcontextprotocol/client');
+        const client = new ModernClient({ name: 'legacy-v2', version: '2.0.0' }, { versionNegotiation: { mode: 'legacy' } });
+        await client.connect(new ModernTransport(new URL(`http://127.0.0.1:${port}/mcp`)));
+        assert.equal(client.getProtocolEra(), 'legacy');
+        const who = JSON.parse((await client.callTool({ name: 'whoami', arguments: {} })).content[0].text);
+        assert.deepEqual(who, { client: 'legacy-v2', era: 'legacy' });
+        await client.close();
+    });
+
+    test('cancelling a 2026-07-28 call reaches the tool handler signal', async () => {
+        const { Client: ModernClient, StreamableHTTPClientTransport: ModernTransport } = require('@modelcontextprotocol/client');
+        const client = new ModernClient({ name: 'modern-cancel', version: '2.0.0' }, { versionNegotiation: { mode: { pin: '2026-07-28' } } });
+        await client.connect(new ModernTransport(new URL(`http://127.0.0.1:${port}/mcp`)));
+        cancelledByClient = false;
+        const controller = new AbortController();
+        const call = client.callTool({ name: 'slow', arguments: {} }, { signal: controller.signal });
+        await sleep(200);
+        controller.abort();
+        await assert.rejects(call);
+        const start = Date.now();
+        while (!cancelledByClient && Date.now() - start < 3000) await sleep(20);
+        assert.equal(cancelledByClient, true, 'aborting a modern request must abort the handler signal');
+        await client.close();
+    });
+
+    test('2026-07-28 raw requests: exact big ids, discover, API key and Host checks', async () => {
+        const envelope = {
+            'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+            'io.modelcontextprotocol/clientInfo': { name: 'raw-modern', version: '1' },
+            'io.modelcontextprotocol/clientCapabilities': {}
+        };
+        const headers = { 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'server/discover' };
+        const bigId = '1765800000123456789';
+        const call = await rawPost(port,
+            `{"jsonrpc":"2.0","id":${bigId},"method":"tools/call","params":{"name":"echo","arguments":{"text":"raw"},"_meta":${JSON.stringify(envelope)}}}`,
+            { ...headers, 'mcp-method': 'tools/call', 'mcp-name': 'echo' });
+        assert.equal(call.status, 200, call.text);
+        assert.ok(call.text.includes(`"id":${bigId}`), call.text);
+        assert.ok(call.text.includes('echo:raw'), call.text);
+        assert.equal(call.text.includes('__tabby_mcp_raw_id_'), false);
+        const discover = await rawPost(port, { jsonrpc: '2.0', id: 2, method: 'server/discover', params: { _meta: envelope } }, headers);
+        assert.equal(discover.status, 200, discover.text);
+        assert.ok(discover.text.includes('2026-07-28'), discover.text);
+
+        const evil = await rawPost(port, { jsonrpc: '2.0', id: 3, method: 'server/discover', params: { _meta: envelope } },
+            { ...headers, host: `evil.example:${port}` });
+        assert.equal(evil.status, 403, 'Host checks apply to 2026-07-28 requests');
+        const secret = await service.createApiKey('modern');
+        config.store.mcp.authentication.enabled = true;
+        try {
+            const denied = await rawPost(port, { jsonrpc: '2.0', id: 4, method: 'server/discover', params: { _meta: envelope } }, headers);
+            assert.equal(denied.status, 401, 'API keys apply to 2026-07-28 requests');
+            const allowed = await rawPost(port, { jsonrpc: '2.0', id: 5, method: 'server/discover', params: { _meta: envelope } },
+                { ...headers, authorization: `Bearer ${secret}` });
+            assert.equal(allowed.status, 200, allowed.text);
         } finally {
             config.store.mcp.authentication.enabled = false;
         }

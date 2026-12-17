@@ -175,7 +175,7 @@ npm run build
 
 ## 🔌 Connecting AI Clients
 
-Tabby MCP serves MCP over **Streamable HTTP** at `http://127.0.0.1:3001/mcp` and negotiates protocol versions 2024-11-05 through 2025-11-25 with each client. **Settings → MCP → Overview** shows the URL and a client configuration to copy. When an API key is required, send `Authorization: Bearer <key>`.
+Tabby MCP serves MCP over **Streamable HTTP** at `http://127.0.0.1:3001/mcp`. The endpoint speaks both protocol generations: **2026-07-28** (the current revision: stateless, version and client info on every request) through the official SDK v2, and **2024-11-05 – 2025-11-25** (`initialize` handshake with sessions) for older clients. Each request is routed by the SDK's own classifier, so a client gets the newest revision it supports. **Settings → MCP → Overview** shows the URL and a client configuration to copy. When an API key is required, send `Authorization: Bearer <key>`.
 
 Several clients can be connected at the same time: each gets its own session, commands in one terminal run one at a time, and Tabby shows which client is using which terminal.
 
@@ -268,7 +268,7 @@ Options: `--port 3001`, `--host 127.0.0.1`, `--api-key <key>` (or the `TABBY_MCP
 
 | Endpoint | URL | Protocol |
 |----------|-----|----------|
-| Streamable HTTP | `http://127.0.0.1:3001/mcp` | 2024-11-05 – 2025-11-25 (recommended) |
+| Streamable HTTP | `http://127.0.0.1:3001/mcp` | 2026-07-28 and 2024-11-05 – 2025-11-25 (recommended) |
 | Legacy SSE | `http://127.0.0.1:3001/sse` | 2024-11-05 |
 | Health | `http://127.0.0.1:3001/health` | - |
 | Info | `http://127.0.0.1:3001/info` | - |
@@ -484,7 +484,7 @@ Published to [GitHub](https://github.com/GentlemanHu/Tabby-MCP/releases/tag/v1.1
 - Settings → MCP redesigned into tabs: Overview, Connection, Approvals, Execution, SFTP, Advanced and Release notes. Rows use Tabby's own layout and switches; dependent options are dimmed while their parent is off; warnings appear only in risky states.
 - Release notes in settings, in Chinese when Tabby runs in Chinese, including everything between the installed version and an available update. **Check for updates** and **Switch version** (install any published version, e.g. to go back).
 - **Allowed hostnames** for `Host` / `Origin` checks, and exact JSON-RPC ids above 2^53 ([PR #21](https://github.com/GentlemanHu/Tabby-MCP/pull/21), thanks [@Ox0400](https://github.com/Ox0400)). Cancellation and progress tokens with such ids work too, and responses carrying them are no longer truncated.
-- `@modelcontextprotocol/sdk` 1.32.2. Each MCP session keeps its own server, because the SDK accepts one transport per server instance.
+- MCP **2026-07-28** (stateless) next to the 2025-era protocol on the same endpoint: 2026-07-28 requests are served by the official SDK v2 (`@modelcontextprotocol/server` 2.5.0), `initialize`-based clients keep their sessions (`@modelcontextprotocol/sdk` 1.32.2). zod 4.
 - Several AI clients can share Tabby ([Issue #22](https://github.com/GentlemanHu/Tabby-MCP/issues/22)): one command at a time per terminal (others wait or get `busy`), a frame and status chip with **Stop** while an AI command runs, markers for terminals AI used or opened, `aiActivity` in `get_session_list`, an optional input lock and a Dock badge.
 - Client sessions no longer pile up: idle sessions are released after 10 minutes and resumed transparently when the client returns, also after a Tabby restart.
 - The overview lists the terminals AI clients are using; click one to switch to it.

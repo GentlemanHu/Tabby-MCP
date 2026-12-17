@@ -14,6 +14,7 @@ import { randomUUID } from 'crypto';
 import { PLUGIN_VERSION } from '../version';
 import { generateMcpApiKey, matchesMcpApiKey } from './mcpAuthentication.service';
 import { restoreJsonRpcResponseIds, transformJsonRpcRequestIds } from '../utils/jsonRpcId';
+import { ModernMcpEndpoint } from './modernEndpoint';
 import {
     ClientInfo, SessionLifecycle, clientInfoFromInitialize, clientNameFromUserAgent, isRevivableSessionId,
     reviveStreamableTransport
@@ -54,7 +55,9 @@ export class McpService {
     private lifecycleGeneration = 0;
     private toolCategories: ToolCategory[] = [];
     // Store tool definitions for registering with each new server
-    private registeredTools: { name: string, description: string, schema: any, handler: any }[] = [];
+    private registeredTools: { name: string, description: string, schema: any, objectSchema: any, handler: any }[] = [];
+    /** MCP 2026-07-28 (stateless) serving next to the 2025-era sessions; created on first use. */
+    private modern?: ModernMcpEndpoint;
     // Track whether tool endpoints have been registered to prevent duplicates on restart
     private toolEndpointsConfigured = false;
     private readonly instanceId = randomUUID();
@@ -154,6 +157,7 @@ export class McpService {
                 name: tool.name,
                 description: tool.description,
                 schema: rawShape,
+                objectSchema: tool.schema,
                 handler: tool.handler
             });
 
@@ -175,10 +179,43 @@ export class McpService {
             name: tool.name,
             description: tool.description,
             schema: rawShape,
+            objectSchema: tool.schema,
             handler: tool.handler
         });
 
         this.logger.info(`Registered tool definition: ${tool.name}`);
+    }
+
+    private getModernEndpoint(): ModernMcpEndpoint {
+        if (!this.modern) {
+            this.modern = new ModernMcpEndpoint({
+                name: 'Tabby MCP',
+                version: PLUGIN_VERSION,
+                tools: () => this.registeredTools
+                    .filter(tool => this.isToolEnabled(tool.name))
+                    .map(tool => ({ name: tool.name, description: tool.description, schema: tool.objectSchema, handler: tool.handler })),
+                logger: this.logger
+            });
+        }
+        return this.modern;
+    }
+
+    /** 2026-07-28 clients have no session; list them in the monitor by client name. */
+    private noteModernRequest(req: Request): void {
+        const messages = Array.isArray(req.body) ? req.body : [req.body];
+        const info = messages.map((message: any) => message?.params?._meta?.['io.modelcontextprotocol/clientInfo']).find(Boolean);
+        const name = (typeof info?.name === 'string' && info.name.trim())
+            ? String(info.name).trim().slice(0, 60)
+            : clientNameFromUserAgent(req.headers['user-agent']) || 'MCP client';
+        const id = `modern:${name}`;
+        if (!this.sessionMetadata.has(id)) {
+            this.initSessionMetadata(id, 'modern', req);
+            this.setClientInfo(id, { name, version: typeof info?.version === 'string' ? info.version.slice(0, 30) : undefined });
+        }
+        const first = messages.find((message: any) => message?.method);
+        if (first) {
+            this.trackActivity(id, first.method === 'tools/call' && first.params?.name ? `tools/call: ${first.params.name}` : first.method);
+        }
     }
 
     /**
@@ -254,6 +291,12 @@ export class McpService {
     /** Close Streamable HTTP sessions whose client has gone away (no open stream, no requests). */
     private reapIdleSessions(): void {
         const minutes = Number(this.config.store.mcp?.sessionIdleMinutes ?? DEFAULT_SESSION_IDLE_MINUTES);
+        const idleMs = (minutes > 0 ? minutes : DEFAULT_SESSION_IDLE_MINUTES) * 60 * 1000;
+        for (const meta of Array.from(this.sessionMetadata.values())) {
+            if (meta.type === 'modern' && Date.now() - meta.lastActive >= idleMs) {
+                this.sessionMetadata.delete(meta.id); // stateless clients: only the monitor entry
+            }
+        }
         const idle = this.lifecycle.idleSessions(Object.keys(this.streamableTransports), minutes * 60 * 1000);
         for (const sessionId of idle) {
             const transport = this.streamableTransports[sessionId];
@@ -416,6 +459,26 @@ export class McpService {
         this.app.all('/mcp', async (req: Request, res: Response) => {
             // Validate Origin header for security (DNS rebinding protection)
             if (!this.checkOrigin(req, res)) {
+                return;
+            }
+
+            // MCP 2026-07-28 clients (per-request metadata, no initialize) are served statelessly
+            // by the SDK v2 handler; 2025-era traffic continues below unchanged.
+            const modern = this.getModernEndpoint();
+            if (await modern.accepts(req, req.body)) {
+                this.noteModernRequest(req);
+                try {
+                    await modern.handle(req, res, req.body);
+                } catch (error: any) {
+                    this.logger.error('MCP 2026-07-28 request failed:', error);
+                    if (!res.headersSent) {
+                        res.status(500).json({
+                            jsonrpc: '2.0',
+                            error: { code: -32603, message: error?.message || 'Internal error' },
+                            id: req.body?.id ?? null
+                        });
+                    }
+                }
                 return;
             }
 
@@ -1313,6 +1376,9 @@ export class McpService {
             this.sessionMetadata.clear();
             this.lifecycle.clear();
             this.stopReaper();
+            const modern = this.modern;
+            this.modern = undefined;
+            void modern?.close();
 
             // Clear all per-session servers
             this.sessionServers = {};
@@ -1375,7 +1441,8 @@ export class McpService {
      * Get active connections count
      */
     public getActiveConnections(): number {
-        return Object.keys(this.legacyTransports).length + Object.keys(this.streamableTransports).length;
+        const modernClients = Array.from(this.sessionMetadata.values()).filter(meta => meta.type === 'modern').length;
+        return Object.keys(this.legacyTransports).length + Object.keys(this.streamableTransports).length + modernClients;
     }
 
     // ============================================================
@@ -1384,7 +1451,7 @@ export class McpService {
 
     private sessionMetadata = new Map<string, {
         id: string,
-        type: 'sse' | 'streamable',
+        type: 'sse' | 'streamable' | 'modern',
         userAgent?: string,
         startTime: number,
         lastActive: number,
@@ -1407,7 +1474,7 @@ export class McpService {
         }
     }
 
-    private initSessionMetadata(sessionId: string, type: 'sse' | 'streamable', req: Request) {
+    private initSessionMetadata(sessionId: string, type: 'sse' | 'streamable' | 'modern', req: Request) {
         this.sessionMetadata.set(sessionId, {
             id: sessionId,
             type,

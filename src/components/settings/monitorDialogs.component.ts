@@ -26,7 +26,7 @@ import { McpSettingsContext } from './settingsContext.service';
             </thead>
             <tbody>
               <tr *ngFor="let s of sessions">
-                <td><span class="pill" [class.streamable]="s.type === 'streamable'">{{ s.type }}</span></td>
+                <td><span class="pill" [class.streamable]="s.type !== 'sse'">{{ s.type === 'modern' ? '2026-07-28' : s.type }}</span></td>
                 <td>
                   <div class="mono" [title]="s.id">{{ s.id.slice(0, 8) }}…</div>
                   <div class="sub" *ngIf="s.clientName || s.userAgent" [title]="s.userAgent || ''">
