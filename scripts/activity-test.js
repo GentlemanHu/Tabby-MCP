@@ -134,7 +134,7 @@ test('opened tabs are reported; destroyed tabs are forgotten and wake waiters', 
     assert.equal(activity.describe(tab).openedBy, 'Codex');
     const held = await activity.acquire(tab, { client: claude, tool: 'exec_command' }, 100);
     destroy();
-    assert.equal(activity.describe(tab), undefined);
+    assert.deepEqual(Object.keys(activity.describe(tab)), ['openedBy', 'openedByYou'], 'use of the terminal is forgotten');
     assert.equal(activity.busyCount(), 0);
     held.lease.release();
     const { tab: unused } = makeTab();

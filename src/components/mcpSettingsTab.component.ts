@@ -59,6 +59,10 @@ import { McpSettingsContext, SettingsSection } from './settings/settingsContext.
           <a ngbNavLink>{{ t('mcp.nav.approvals') }}</a>
           <ng-template ngbNavContent><mcp-settings-approvals></mcp-settings-approvals></ng-template>
         </li>
+        <li ngbNavItem="appearance">
+          <a ngbNavLink>{{ t('mcp.nav.appearance') }}</a>
+          <ng-template ngbNavContent><mcp-settings-appearance></mcp-settings-appearance></ng-template>
+        </li>
         <li ngbNavItem="execution">
           <a ngbNavLink>{{ t('mcp.nav.execution') }}</a>
           <ng-template ngbNavContent><mcp-settings-execution></mcp-settings-execution></ng-template>

@@ -74,9 +74,26 @@ export class McpConfigProvider extends ConfigProvider {
             // Show which tabs AI clients are using (Issue #22)
             activity: {
                 showIndicators: true,       // frame, status chip and tab progress while an AI command runs
+                tabStyle: 'ring',           // AI tabs in the tab bar: 'ring', 'fill', 'line' or 'number' (only the tab number)
+                animate: true,              // pulse while a command runs
+                terminalChip: 'always',     // client name in the terminal: 'always', 'busy' or 'never'
+                frame: true,                // frame around the terminal while a command runs
+                clients: [],                // [{ kind: 'claude-code', name?, color?: '#rrggbb' }]
+                groupTabs: true,            // keep tabs of one AI client together under a title that folds them
                 lockInput: false,           // ignore typing/paste in a tab while an AI command runs there
                 recentSeconds: 30,          // keep a quiet "used by" marker after the AI's last action
                 dockBadge: true             // macOS Dock / Linux launcher badge with the number of busy tabs
+            },
+            // Tabby's own question before an AI client closes a tab with an open connection or a running
+            // program: 'others' = not for tabs AI opened, 'always', 'never'
+            closeConfirmation: 'others',
+            showGuide: true,                // introduce new features once after an update
+            // Which terminals AI clients may see and use (Issue #22). Single terminals are set from
+            // the tab's context menu and saved with the tab.
+            tabAccess: {
+                separateClients: false,     // an AI client cannot use terminals another one opened
+                mode: 'all',                // 'all' or 'allowed' (only allowed terminals and those AI opened)
+                rules: []                   // [{ kind: 'profile' | 'group' | 'match', value, name?, access: 'allow' | 'block' }]
             }
         }
     };

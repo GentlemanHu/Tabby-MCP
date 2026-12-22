@@ -2,6 +2,57 @@
 
 All notable changes to Tabby-MCP will be documented in this file.
 
+## [1.11.0] - 2026-12-22
+
+Published to GitHub and npm. No setting was renamed or removed: existing configurations keep working without changes.
+
+In short: decide which terminals AI clients may use, see at a glance which AI works in which tab, change how that looks, and rely on SFTP transfers that report success only when the file is there.
+
+### 🎨 Changed
+- Settings → MCP has a new page, **Appearance**. The options for AI activity (indicators, tab groups, the "recently used" marker, Dock badge) moved there from Execution; their values are kept.
+- Without `sessionId`, `tabIndex`, `title` or `profileName`, terminal tools use the active terminal, as documented, instead of the first tab; SFTP tools prefer the active SSH terminal.
+
+### ✨ Added
+- **Choose which terminals AI clients may use** ([Issue #22](https://github.com/GentlemanHu/Tabby-MCP/issues/22)):
+  - Right-click a tab or a terminal → **AI (MCP)**: allow or block this terminal (every pane when used on the header of a split), or all terminals of its profile.
+  - Settings → MCP → Approvals → **Terminal access**: *All terminals* (default, as before) or *Only terminals I allow*; in the second mode AI clients can also use the terminals they open. The page lists the open terminals and the rules.
+  - Rules cover a profile, a profile group with its subgroups, or a pattern for names and hosts: text (`prod`), wildcards (`*.example.com`, `root@*`), a regular expression (`/^root@/i`) or a connection type (`ssh`). Patterns see the profile name, its groups, the name you gave the tab, `host`, `user@host` and `user@host:port`, and the page shows which profiles match. Titles set by programs are ignored, since a program could rename itself past a rule.
+  - Order: the terminal's own setting, then a rule for that single profile, then the other rules (blocked beats allowed), then the mode. A "block" rule with an invalid expression blocks everything until it is corrected.
+  - A terminal's own setting is kept when Tabby restores the tab after a restart, and when a tab is duplicated, split or reopened.
+  - Terminals that are off limits are left out of `get_session_list` and `list_tabs` (which say how many are hidden). Terminal, tab and SFTP tools that target one return `accessDenied: true`; an exact `sessionId` or `tabIndex` never falls through to another terminal. `close_all_tabs` leaves them open and `next_tab` / `previous_tab` pass over them. Blocked profiles are left out of `list_profiles` and refused by `open_profile`; `quick_connect` refuses their hosts and hosts that match a blocking pattern.
+  - Withdrawing access while an AI command runs ends the call at once without its output; the command itself keeps running. Blocked terminals show a small no-entry marker.
+- **AI clients in the tab bar.** A tab opened by an AI client gets a ring and a number in that client's color (Claude, Codex and others differ, and so do several windows of one program); it pulses while a command runs, the number is outlined when AI works in a tab of yours and ringed red when the tab is blocked. New tabs of a client open next to its other ones under a title; click the title to fold the group, right-click it to close or share its tabs or to bring scattered ones together. Tabs you move stay where you put them. Titles get shorter when the tab bar is crowded. **Group tabs by AI client** is on by default. Your own tab colors, icons and names are not changed.
+- **Settings → MCP → Appearance** decides how all of this looks, with a live sample: ring, fill, line or number only; your own name and color for every AI client; the pulse; the chip in the terminal (always, while a command runs, never); the frame. For more, Tabby's custom CSS can use the class `mcp-tab` and the variable `--mcp-client`.
+- **New features are introduced once after an update**: a small card in the corner that does not take the focus, and three short steps for the tab style, terminal access and approvals. Existing configurations need no changes, and nothing is switched on or off by it. Settings → MCP → Release notes shows it again or turns it off.
+- Approval prompts for commands and SFTP name the AI client and the tab, e.g. `Codex · database`.
+- The chip in the terminal shows the client's name and color instead of just `AI`; the context menu shows who opened a terminal and what runs in it, with **Stop**.
+- `open_profile` and `quick_connect` accept `tabTitle`, a short name for the tab. It does not count as a name given by you in access rules.
+- **Several AI clients, told apart** ([Issue #22](https://github.com/GentlemanHu/Tabby-MCP/issues/22)):
+  - **Keep AI clients apart** (Settings → MCP → Approvals → Terminal access, off by default): an AI client cannot see or use terminals that another one opened; yours stay available to all of them as set above. Right-click a terminal → AI (MCP) → **Share with all AI clients** makes an exception.
+  - Several windows of the same program are different clients and get numbers (`claude-code`, `claude-code #2`). When a program has quit, a new instance of it takes over its terminals. Clients using MCP 2026-07-28 have no session, so windows of the same program count as one there.
+  - `get_session_list` reports `openedByYou`, and who opened a terminal is kept when Tabby restarts.
+- **Ask before AI closes a tab** (Settings → MCP → Approvals). Tabby asks before closing an SSH tab (with "Warn when closing active connections"), a connected Telnet tab or a terminal with a running program. When an AI client closes a tab, this question now appears *unless that AI client opened the tab* (default; a tab another client opened still asks), *always* (`force` cannot skip it) or *never*.
+
+### 🐛 Fixed
+- Tabs opened, selected or closed by an AI client could take many seconds to show up, and `open_profile` waited as long for the terminal: tool calls run outside Angular, so Tabby redrew only when something else happened. It now redraws at once.
+- `close_tab` reported success when the user declined or the tab was pinned, and hung until Tabby's question was answered. It now reports the outcome, and `awaitingUser: true` after 45 seconds without an answer.
+- `close_all_tabs` closes tabs one by one; Tabby's own function for this is meant for closing the window.
+- **SFTP transfers were reported as finished too early** when the server took more than half a second to answer:
+  - `sftp_upload` returned success before the file was in place, even when the server then refused it. It now waits until the server has the complete file, and fails with the reason otherwise.
+  - `sftp_download` of a file that was still growing, such as a log, could lose the beginning of the file.
+  - `sftp_download` of an empty file reported success without creating it.
+- `sftp_upload` and `sftp_download` report why a transfer failed (e.g. permission denied); on current Tabby versions the reason was replaced by `transfer.setStatus is not a function`.
+- The status chip no longer covers the buttons of Tabby's SSH toolbar (Reconnect, SFTP, Ports); it moves below while the toolbar is shown.
+- Execution rules: an invalid `/regex/` in the title / profile field is reported instead of silently never matching, and a template whose `{command}` lacks the quotes its escaping needs is pointed out.
+
+### 📝 Docs
+- New demo at the top of the README (English and Chinese), recorded in Tabby: build and tests, SSH and SFTP, several AI clients, access and approvals, tab styles, installation.
+- Installation: a current screenshot of Tabby's plugin page, why an installed plugin no longer shows up in its search, and how to tell this package (`tabby-mcp-server` by `gentlemanhu`) from similarly named ones.
+
+### 🧪 Tests
+- `scripts/tab-access-test.js` runs the terminal, tab and SFTP tools against allowed and blocked terminals, and covers client identity, tab groups and closing.
+- SFTP transfers are tested against slow, refusing and silent servers, growing and empty files, cancellation and a lost connection.
+
 ## [1.10.0] - 2026-12-17
 
 Published to GitHub and npm. No setting was renamed or removed: existing configurations keep working without changes.

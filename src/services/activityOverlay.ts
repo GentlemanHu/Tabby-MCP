@@ -4,10 +4,16 @@
  * Styles live in styles.scss (.mcp-ai-*).
  */
 
-export type OverlayLevel = 'busy' | 'recent' | 'opened' | 'none';
+export type OverlayLevel = 'busy' | 'recent' | 'opened' | 'blocked' | 'none';
 
 export interface OverlayView {
     level: OverlayLevel;
+    /** Color of the client; the theme's accent color if not given */
+    color?: string;
+    textColor?: string;
+    /** Parts the user switched off */
+    hideFrame?: boolean;
+    hideChip?: boolean;
     /** Main chip text, e.g. "Claude Code · exec_command · 12s" */
     label: string;
     /** Tooltip with the full detail */
@@ -41,7 +47,16 @@ export class ActivityOverlay {
         this.ensure();
         const root = this.root!;
         root.className = `mcp-ai-overlay mcp-ai-${view.level}${view.locked ? ' mcp-ai-locked' : ''}`;
-        this.frame!.hidden = view.level !== 'busy';
+        if (view.color) {
+            root.style.setProperty('--mcp-ai-accent', view.color);
+            root.style.setProperty('--mcp-ai-accent-text', view.textColor || '#111');
+        } else {
+            root.style.removeProperty('--mcp-ai-accent');
+            root.style.removeProperty('--mcp-ai-accent-text');
+        }
+        this.frame!.hidden = view.level !== 'busy' || !!view.hideFrame;
+        // Without the chip nobody could unlock a locked terminal
+        this.chip!.style.display = view.hideChip && !view.locked ? 'none' : '';
         this.text!.textContent = view.label;
         this.chip!.title = view.tooltip;
         this.stopButton!.hidden = view.level !== 'busy' || !view.stopLabel;

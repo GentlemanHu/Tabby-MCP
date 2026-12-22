@@ -42,12 +42,13 @@ export class DialogService implements OnDestroy {
 
     /**
      * Show command confirmation dialog (exec_command)
+     * @param target Who asks and where, e.g. "Codex · database"
      */
-    async showCommandConfirmation(command: string, tabId: number): Promise<boolean> {
+    async showCommandConfirmation(command: string, target: string): Promise<boolean> {
         this.logger.info(`Showing confirmation for command: ${command}`);
         const confirmed = await this.enqueueDialog(
             this.i18n.t('mcp.dialog.command.title'),
-            `${this.i18n.t('mcp.dialog.tab')}: ${tabId}`,
+            target,
             command
         );
         this.logger.info(confirmed ? 'Command confirmed by user' : 'Command rejected by user');

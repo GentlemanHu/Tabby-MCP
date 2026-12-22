@@ -16,13 +16,36 @@ export class SessionLifecycle {
     /** Client info of closed sessions, so a revived session keeps its name. */
     private retired = new Map<string, ClientInfo>();
     private static readonly RETIRED_LIMIT = 500;
+    /** Sessions that keep a standalone event stream open while their client runs. */
+    private streaming = new Set<string>();
+    /** Every session seen since the server started. */
+    private seen = new Set<string>();
 
     touch(sessionId: string, now = Date.now()): void {
         this.lastSeen.set(sessionId, now);
+        this.seen.add(sessionId);
+        if (this.seen.size > SessionLifecycle.RETIRED_LIMIT * 4) {
+            this.seen.delete(this.seen.values().next().value as string);
+        }
+    }
+
+    hasSeen(sessionId: string): boolean {
+        return this.seen.has(sessionId);
+    }
+
+    /**
+     * Whether the client of an open session still seems to run: one that kept an event stream is
+     * gone as soon as that stream closes; others count until the session is released.
+     */
+    isPresent(sessionId: string): boolean {
+        return this.openStreamCount(sessionId) > 0 || !this.streaming.has(sessionId);
     }
 
     /** Count an HTTP response as an open stream until it closes. */
-    trackResponse(sessionId: string, res: Response): void {
+    trackResponse(sessionId: string, res: Response, standalone = false): void {
+        if (standalone) {
+            this.streaming.add(sessionId);
+        }
         this.openStreams.set(sessionId, (this.openStreams.get(sessionId) || 0) + 1);
         this.touch(sessionId);
         let done = false;
@@ -60,6 +83,7 @@ export class SessionLifecycle {
     forget(sessionId: string, client?: ClientInfo): void {
         this.openStreams.delete(sessionId);
         this.lastSeen.delete(sessionId);
+        this.streaming.delete(sessionId);
         if (client?.name) {
             this.retired.delete(sessionId);
             this.retired.set(sessionId, client);
@@ -72,6 +96,13 @@ export class SessionLifecycle {
         }
     }
 
+    /** Name of a client from before a restart, for when it comes back without introducing itself. */
+    remember(sessionId: string, client: ClientInfo): void {
+        if (!this.retired.has(sessionId)) {
+            this.retired.set(sessionId, client);
+        }
+    }
+
     retiredClient(sessionId: string): ClientInfo | undefined {
         return this.retired.get(sessionId);
     }
@@ -79,6 +110,8 @@ export class SessionLifecycle {
     clear(): void {
         this.openStreams.clear();
         this.lastSeen.clear();
+        this.streaming.clear();
+        this.seen.clear();
     }
 }
 

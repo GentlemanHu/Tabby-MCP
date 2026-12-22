@@ -1,6 +1,7 @@
 import { Component, DoCheck, OnInit } from '@angular/core';
 import changelogText from '../../../CHANGELOG.md';
 import readmeCnText from '../../../README_CN.md';
+import { McpGuideService } from '../../services/guide.service';
 import { PluginUpdateService } from '../../services/pluginUpdate.service';
 import {
   ChangelogEntry, compareVersions, entriesBetween, mergeLocalized, parseChangelog, parseReadmeChangelog, renderChangelogMarkdown
@@ -53,6 +54,16 @@ const EARLIER_LIMIT = 10;
           </select>
           <button type="button" class="btn btn-secondary" (click)="ctx.installVersion(selectedVersion)"
                   [disabled]="!selectedVersion || selectedVersion === ctx.version || ctx.updateBusy">{{ t('mcp.releases.installVersion') }}</button>
+        </div>
+      </div>
+
+      <div class="form-line">
+        <div class="header">
+          <div class="title">{{ t('mcp.guide.setting') }}</div>
+        </div>
+        <div class="row-actions">
+          <button type="button" class="btn btn-secondary" (click)="guide.open()">{{ t('mcp.guide.open') }}</button>
+          <toggle [(ngModel)]="ctx.mcp.showGuide" (ngModelChange)="ctx.save()"></toggle>
         </div>
       </div>
 
@@ -131,7 +142,7 @@ export class McpReleaseNotesComponent implements OnInit, DoCheck {
   private requestedFor = '';
   private renderedLocale = '';
 
-  constructor(public ctx: McpSettingsContext, private pluginUpdate: PluginUpdateService) { }
+  constructor(public ctx: McpSettingsContext, public guide: McpGuideService, private pluginUpdate: PluginUpdateService) { }
 
   ngOnInit(): void {
     this.renderLocal();

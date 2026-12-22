@@ -309,6 +309,13 @@ export function resolveAutoMode(input: AutoModeInput): AutoModeResult {
     return { mode: candidate, reason };
 }
 
+/** The quote an escape mode expects around {command}, when the template does not have it. */
+export function missingTemplateQuote(template: string | undefined, escape: TemplateEscape | undefined): string | null {
+    const quote = escape === 'posix-single' || escape === 'powershell-single' ? "'" : escape === 'double-quote' ? '"' : null;
+    const before = (template || '').split('{command}')[0];
+    return quote && (template || '').includes('{command}') && before.split(quote).length % 2 === 1 ? quote : null;
+}
+
 // ============== Rules ==============
 
 export function ruleMatches(rule: ExecRule, identity: SessionIdentity): boolean {

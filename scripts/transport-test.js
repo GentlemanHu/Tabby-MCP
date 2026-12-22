@@ -82,8 +82,8 @@ function rawPost(port, body, headers = {}) {
     });
 }
 
-async function connectStreamable(port, headers) {
-    const client = new Client({ name: 'transport-test', version: '0.0.0' });
+async function connectStreamable(port, headers, name = 'transport-test') {
+    const client = new Client({ name, version: '0.0.0' });
     const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`),
         headers ? { requestInit: { headers } } : undefined);
     await client.connect(transport);
@@ -262,6 +262,28 @@ async function main() {
         assert.ok(session, 'the session must carry the client name');
         assert.equal(service.describeClient(session.id).name, 'transport-test');
         await client.close();
+    });
+
+    test('clients of the same name are numbered; a client is gone once its event stream closes', async () => {
+        const first = await connectStreamable(port, undefined, 'twin');
+        const second = await connectStreamable(port, undefined, 'twin');
+        const ids = [first, second].map(client => client.transport.sessionId);
+        await sleep(200); // the SDK client opens its event stream after initialize
+        assert.deepEqual(ids.map(id => service.describeClient(id).label), ['twin', 'twin #2']);
+        assert.deepEqual(ids.map(id => service.isClientConnected(id)), [true, true]);
+        await first.close(); // sends no DELETE
+        await sleep(200);
+        assert.deepEqual(ids.map(id => service.isClientConnected(id)), [false, true]);
+        assert.equal(service.describeClient(ids[1]).label, 'twin #2', 'numbers do not change while connected');
+        const third = await connectStreamable(port, undefined, 'twin');
+        assert.equal(service.describeClient(third.transport.sessionId).label, 'twin', 'free numbers are used again');
+        assert.equal(service.isClientConnected('session-from-before-the-restart'), true, 'may still come back');
+        service.rememberClient({ sessionId: 'window-before-restart', name: 'twin', label: 'twin #5' });
+        assert.equal(service.describeClient('window-before-restart').label, 'twin #5', 'windows keep name and number after a restart');
+        service['startedAt'] -= 11 * 60 * 1000;
+        assert.equal(service.isClientConnected('session-from-before-the-restart'), false);
+        await second.close();
+        await third.close();
     });
 
     test('sessions left without DELETE are released, and a returning client resumes', async () => {

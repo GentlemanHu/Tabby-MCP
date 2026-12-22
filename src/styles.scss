@@ -78,12 +78,12 @@
     padding: 3px 4px 3px 9px;
     border-radius: 999px;
     font: 12px/18px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    color: var(--theme-bg, #111);
+    color: var(--mcp-ai-accent-text, #111);
     background: var(--mcp-ai-accent);
     box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
     pointer-events: auto;
     user-select: none;
-    transition: opacity 0.2s ease;
+    transition: opacity 0.2s ease, top 0.25s ease-out;
   }
 
   .mcp-ai-dot {
@@ -118,7 +118,8 @@
   &.mcp-ai-busy .mcp-ai-dot { animation: mcp-ai-pulse 1.2s ease-in-out infinite; }
 
   &.mcp-ai-recent .mcp-ai-chip,
-  &.mcp-ai-opened .mcp-ai-chip {
+  &.mcp-ai-opened .mcp-ai-chip,
+  &.mcp-ai-blocked .mcp-ai-chip {
     padding-right: 9px;
     color: var(--theme-fg, #ccc);
     background: var(--theme-bg-less, #262626);
@@ -127,14 +128,161 @@
     opacity: 0.9;
   }
 
-  &.mcp-ai-recent .mcp-ai-dot { color: var(--mcp-ai-accent); }
-  &.mcp-ai-opened .mcp-ai-chip { opacity: 0.6; }
-  &.mcp-ai-opened .mcp-ai-dot { display: none; }
+  &.mcp-ai-recent .mcp-ai-dot,
+  &.mcp-ai-opened .mcp-ai-dot { color: var(--mcp-ai-accent); }
+  &.mcp-ai-opened .mcp-ai-chip,
+  &.mcp-ai-blocked .mcp-ai-chip { opacity: 0.6; }
+  // "No entry" sign
+  &.mcp-ai-blocked .mcp-ai-dot {
+    box-sizing: border-box;
+    width: 11px;
+    height: 11px;
+    border: 1.5px solid #e5534b;
+    background: linear-gradient(45deg, transparent 42%, #e5534b 42%, #e5534b 58%, transparent 58%);
+  }
   &.mcp-ai-recent .mcp-ai-chip:hover,
-  &.mcp-ai-opened .mcp-ai-chip:hover { opacity: 1; }
+  &.mcp-ai-opened .mcp-ai-chip:hover,
+  &.mcp-ai-blocked .mcp-ai-chip:hover { opacity: 1; }
 
   &.mcp-ai-nudge .mcp-ai-chip { animation: mcp-ai-nudge 0.6s ease; }
   &.mcp-ai-nudge .mcp-ai-frame { box-shadow: inset 0 0 0 3px #f0ad4e; }
+}
+
+// Tabby's own toolbar (Reconnect, SFTP, Ports; 40px) slides in over the top edge
+.toolbar-revealed > .mcp-ai-overlay .mcp-ai-chip,
+.toolbar-pinned > .mcp-ai-overlay .mcp-ai-chip { top: 48px; }
+
+// AI clients in Tabby's tab bar, drawn by services/tabStrip.service.ts and by the sample in settings.
+// --mcp-client is the client's color; user CSS (Tabby's Appearance settings) can build on these classes.
+.mcp-tab .index {
+  color: var(--mcp-client-text, #111) !important;
+  background: var(--mcp-client) !important;
+  // Tabby dims everything in tabs that are not selected
+  opacity: 1 !important;
+  // Above the ring or fill
+  position: relative;
+  z-index: 1;
+}
+
+.mcp-tab .index + profile-icon { margin-left: 5px; }
+.mcp-tab-used .index { box-shadow: inset 0 0 0 1.5px var(--mcp-client); }
+.mcp-tab-blocked .index { box-shadow: 0 0 0 2px #e5534b; }
+.mcp-tab-busy .index { animation: mcp-ai-pulse 1.2s ease-in-out infinite; }
+.mcp-tab-collapsed { display: none !important; }
+
+// ring: around the whole tab, full for the selected one; fill: the same area in the client's color
+.mcp-style-ring::after,
+.mcp-style-fill::after {
+  content: "";
+  position: absolute;
+  inset: 4px 2px;
+  border: 1.5px solid transparent;
+  border-radius: 9px;
+  pointer-events: none;
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+
+.mcp-style-ring {
+  &::after {
+    border-color: color-mix(in srgb, var(--mcp-client) 38%, transparent);
+    background: color-mix(in srgb, var(--mcp-client) 7%, transparent);
+  }
+  &:hover::after { border-color: color-mix(in srgb, var(--mcp-client) 70%, transparent); }
+  &.active::after {
+    border-color: var(--mcp-client);
+    background: color-mix(in srgb, var(--mcp-client) 14%, transparent);
+  }
+  &.mcp-tab-used::after { border-style: dashed; background: none; }
+  &.mcp-tab-blocked::after { border-color: #e5534b; }
+  &.mcp-tab-busy::after { border-color: var(--mcp-client); animation: mcp-ai-pulse 1.2s ease-in-out infinite; }
+}
+
+.mcp-style-fill {
+  &::after { background: color-mix(in srgb, var(--mcp-client) 16%, transparent); }
+  &:hover::after { background: color-mix(in srgb, var(--mcp-client) 24%, transparent); }
+  &.active::after { background: color-mix(in srgb, var(--mcp-client) 34%, transparent); }
+  &.mcp-tab-used::after { background: color-mix(in srgb, var(--mcp-client) 8%, transparent); }
+  &.mcp-tab-busy::after { animation: mcp-ai-pulse 1.2s ease-in-out infinite; }
+}
+
+.mcp-style-line {
+  box-shadow: inset 0 -2px 0 var(--mcp-client);
+  &.active { box-shadow: inset 0 -4px 0 var(--mcp-client); }
+}
+
+.tabs-on-left .mcp-style-line,
+.tabs-on-right .mcp-style-line {
+  box-shadow: inset 3px 0 0 var(--mcp-client);
+  &.active { box-shadow: inset 6px 0 0 var(--mcp-client); }
+}
+
+.mcp-tab-group {
+  flex: none;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 130px;
+  height: 20px;
+  margin: 0 4px 0 6px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  font: 600 11px/20px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: var(--mcp-client-text, #111);
+  background: var(--mcp-client);
+  cursor: pointer;
+  user-select: none;
+  -webkit-app-region: no-drag;
+
+  > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  > span:last-child {
+    min-width: 14px;
+    padding: 0 4px;
+    border-radius: 999px;
+    font-size: 10px;
+    line-height: 14px;
+    text-align: center;
+    color: #fff;
+    background: rgba(0, 0, 0, 0.6);
+  }
+  > span:last-child:empty { display: none; }
+  &:hover { filter: brightness(1.1); }
+  &:focus-visible { outline: 2px solid var(--mcp-client); outline-offset: 2px; }
+  &.folded.busy { animation: mcp-ai-pulse 1.2s ease-in-out infinite; }
+}
+
+// Tabs on the left or right
+.tabs-on-left .mcp-tab-group,
+.tabs-on-right .mcp-tab-group { align-self: stretch; justify-content: space-between; max-width: none; margin: 8px 8px 2px; }
+
+// Crowded tab bar: initials instead of names, less padding
+.mcp-tabs-tight {
+  .mcp-tab-group { margin: 0 2px 0 3px; padding: 0 5px; }
+  tab-header { padding: 0 5px !important; }
+}
+
+// Introduction of new features, services/guide.service.ts
+.mcp-guide-card {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 1040;
+  width: 320px;
+  padding: 14px 16px 10px;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  border-radius: 10px;
+  color: var(--body-color, var(--bs-body-color, inherit));
+  background: var(--theme-bg-more-2, #1e1e1e);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.4);
+  animation: mcp-guide-in 0.25s ease-out;
+
+  > div { margin-top: 4px; opacity: 0.8; }
+  > .actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 10px; opacity: 1; }
+}
+
+@keyframes mcp-guide-in {
+  from { opacity: 0; transform: translateY(8px); }
 }
 
 @keyframes mcp-ai-breathe {
@@ -156,5 +304,19 @@
 @media (prefers-reduced-motion: reduce) {
   .mcp-ai-overlay .mcp-ai-frame,
   .mcp-ai-overlay .mcp-ai-dot,
-  .mcp-ai-overlay.mcp-ai-nudge .mcp-ai-chip { animation: none; }
+  .mcp-ai-overlay.mcp-ai-nudge .mcp-ai-chip,
+  .mcp-tab-busy .index,
+  .mcp-tab-busy::after,
+  .mcp-tab-group.folded.busy,
+  .mcp-guide-card { animation: none; }
+}
+
+// Settings → MCP → Appearance: movement off
+.mcp-no-motion,
+.still {
+  .mcp-ai-frame,
+  .mcp-ai-dot,
+  .mcp-tab-busy .index,
+  .mcp-tab-busy::after,
+  .mcp-tab-group.folded.busy { animation: none !important; }
 }

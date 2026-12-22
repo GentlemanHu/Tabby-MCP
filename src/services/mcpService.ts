@@ -19,14 +19,19 @@ import {
     ClientInfo, SessionLifecycle, clientInfoFromInitialize, clientNameFromUserAgent, isRevivableSessionId,
     reviveStreamableTransport
 } from './sessionLifecycle';
+import { clientKind, clientNumberOf } from '../utils/clientIdentity';
 
 /** Who is calling a tool; passed to handlers as `extra.mcpClient`. */
 export interface McpClientRef {
     sessionId: string;
     name: string;
+    /** Name with a number when several clients of that name are connected */
+    label?: string;
 }
 
 const REAPER_INTERVAL_MS = 60 * 1000;
+/** After a start, clients of earlier sessions get this long to come back before they count as gone. */
+const RETURN_GRACE_MS = 10 * 60 * 1000;
 const DEFAULT_SESSION_IDLE_MINUTES = 10;
 
 /**
@@ -51,6 +56,9 @@ export class McpService {
     private isRunning = false;
     private lifecycle = new SessionLifecycle();
     private reaperTimer?: ReturnType<typeof setInterval>;
+    private startedAt = Date.now();
+    /** Tells apart several connected clients of the same name ("claude-code", "claude-code #2") */
+    private clientNumbers = new Map<string, { kind: string; number: number }>();
     private startPromise?: Promise<void>;
     private lifecycleGeneration = 0;
     private toolCategories: ToolCategory[] = [];
@@ -310,6 +318,7 @@ export class McpService {
 
     private startReaper(): void {
         this.stopReaper();
+        this.startedAt = Date.now();
         this.reaperTimer = setInterval(() => this.reapIdleSessions(), REAPER_INTERVAL_MS);
         (this.reaperTimer as any)?.unref?.();
     }
@@ -336,7 +345,55 @@ export class McpService {
             || this.lifecycle.retiredClient(sessionId)?.name
             || clientNameFromUserAgent(meta?.userAgent)
             || 'MCP client';
-        return { sessionId, name };
+        const number = this.clientNumber(sessionId, clientKind(name));
+        return { sessionId, name, label: number > 1 ? `${name} #${number}` : name };
+    }
+
+    /** Remember name and number a client had before a restart (from the terminals it opened). */
+    public rememberClient(client: { sessionId: string; name: string; label?: string }): void {
+        if (client.sessionId && !this.clientNumbers.has(client.sessionId)) {
+            this.clientNumbers.set(client.sessionId, { kind: clientKind(client.name), number: clientNumberOf(client) });
+            this.lifecycle.remember(client.sessionId, { name: client.name });
+        }
+    }
+
+    /** Stable while the client is connected; numbers of clients that left are used again. */
+    private clientNumber(sessionId: string, kind: string): number {
+        const taken = new Set<number>();
+        for (const [id, entry] of this.clientNumbers) {
+            if (id !== sessionId && !this.isClientConnected(id)) {
+                if (this.clientNumbers.size > 500) {
+                    this.clientNumbers.delete(id);
+                }
+            } else if (id !== sessionId && entry.kind === kind) {
+                taken.add(entry.number);
+            }
+        }
+        const own = this.clientNumbers.get(sessionId);
+        if (own?.kind === kind && !taken.has(own.number)) {
+            return own.number;
+        }
+        let number = 1;
+        while (taken.has(number)) {
+            number++;
+        }
+        this.clientNumbers.set(sessionId, { kind, number });
+        return number;
+    }
+
+    /**
+     * Whether the client of a session is still there. Shortly after a start, sessions from before
+     * count as connected: their clients come back with the next request.
+     */
+    public isClientConnected(sessionId: string): boolean {
+        if (this.legacyTransports[sessionId]) {
+            return true;
+        }
+        if (this.streamableTransports[sessionId]) {
+            return this.lifecycle.isPresent(sessionId);
+        }
+        return isRevivableSessionId(sessionId) && !sessionId.startsWith('modern:')
+            && !this.lifecycle.hasSeen(sessionId) && Date.now() - this.startedAt < RETURN_GRACE_MS;
     }
 
     /**
@@ -503,7 +560,7 @@ export class McpService {
                     return;
                 }
 
-                this.lifecycle.trackResponse(sessionId!, res);
+                this.lifecycle.trackResponse(sessionId!, res, req.method === 'GET');
                 try {
                     await transport.handleRequest(req, res);
                 } catch (error: any) {
@@ -1487,7 +1544,9 @@ export class McpService {
     }
 
     public getSessions() {
-        return Array.from(this.sessionMetadata.values()).sort((a, b) => b.lastActive - a.lastActive);
+        return Array.from(this.sessionMetadata.values())
+            .sort((a, b) => b.lastActive - a.lastActive)
+            .map(meta => ({ ...meta, clientLabel: meta.clientName ? this.describeClient(meta.id).label : undefined }));
     }
 
     public async closeSession(sessionId: string): Promise<boolean> {

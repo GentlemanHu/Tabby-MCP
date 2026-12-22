@@ -9,7 +9,9 @@ import { z } from 'zod';
 import { BaseToolCategory } from './base-tool-category';
 import { McpLoggerService } from '../services/mcpLogger.service';
 import { DialogService } from '../services/dialog.service';
-import { ActivityLease, McpActivityService } from '../services/mcpActivity.service';
+import { ActivityClient, ActivityLease, McpActivityService } from '../services/mcpActivity.service';
+import { McpTabAccessService } from '../services/tabAccess.service';
+import { clientDisplayName } from '../utils/clientIdentity';
 import { McpTool, ActiveCommand, CommandResult, EnhancedTerminalSession, SessionLocator } from '../types/types';
 import {
     ExecMode, ExecRule, LineEndingSetting, ShellOverride, TemplateEscape, TimeoutAction, SHELL_OVERRIDES, LINE_ENDINGS,
@@ -40,6 +42,10 @@ interface PromptContext {
     learnedPrompt: string;
     idleMs: number;
     promptRegex?: RegExp;
+}
+
+function hasLocator(locator: SessionLocator): boolean {
+    return Boolean(locator.sessionId || locator.tabIndex !== undefined || locator.title || locator.profileName);
 }
 
 /**
@@ -91,7 +97,8 @@ export class TerminalToolCategory extends BaseToolCategory {
         logger: McpLoggerService,
         private config: ConfigService,
         private dialogService: DialogService,
-        private activity: McpActivityService
+        private activity: McpActivityService,
+        private access: McpTabAccessService
     ) {
         super(logger);
         this.initializeTools();
@@ -283,18 +290,39 @@ export class TerminalToolCategory extends BaseToolCategory {
      * Find session by flexible locator
      * Priority: sessionId > tabIndex > title > profileName
      * If no locator is provided, returns the currently active/focused session
+     * Throws TabAccessError when only terminals the user keeps from AI clients match.
      */
-    public findSessionByLocator(locator: SessionLocator): TerminalSessionWithTab | null {
-        const sessions = this.findTerminalSessions();
+    public findSessionByLocator(locator: SessionLocator, client: ActivityClient): TerminalSessionWithTab | null {
+        const all = this.findTerminalSessions();
+        // An exact id or index must not fall through to another terminal
+        const exact = all.find(s => s.sessionId === locator.sessionId)
+            ?? (locator.tabIndex !== undefined ? all.find(s => s.tabIndex === locator.tabIndex) : undefined)
+            ?? (hasLocator(locator) ? undefined : this.activeSession(all));
+        if (exact) {
+            this.access.assertAccess(exact.tab, client);
+        }
+        const found = this.matchSession(all.filter(s => this.access.canAccess(s.tab, client)), locator);
+        const other = found ? null : this.matchSession(all, locator);
+        if (other) {
+            throw this.access.denied([other.tab]);
+        }
+        return found;
+    }
+
+    /** Terminal the user is looking at; undefined when the active tab is not a terminal. */
+    private activeSession(sessions: TerminalSessionWithTab[]): TerminalSessionWithTab | undefined {
+        return sessions.find(s => s.tabParent === this.app.activeTab && (!s.isSplit || s.isFocusedPane === true));
+    }
+
+    private matchSession(sessions: TerminalSessionWithTab[], locator: SessionLocator): TerminalSessionWithTab | null {
 
         // If no locator parameters provided, return the currently active session
-        if (!locator.sessionId && locator.tabIndex === undefined && !locator.title && !locator.profileName) {
-            // First try to find the focused pane in a split
-            const focusedSession = sessions.find(s => s.isFocusedPane === true);
-            if (focusedSession) return focusedSession;
-
-            // Otherwise return the first session (most recently used)
-            return sessions[0] || null;
+        if (!hasLocator(locator)) {
+            // Tabby wraps every tab in a split, so each tab has a focused pane: look at the active tab first
+            return this.activeSession(sessions)
+                ?? sessions.find(s => s.isFocusedPane === true)
+                ?? sessions[0]
+                ?? null;
         }
 
         // Priority 1: sessionId (stable, recommended)
@@ -329,6 +357,12 @@ export class TerminalToolCategory extends BaseToolCategory {
         }
 
         return null;
+    }
+
+    /** Who asks for approval and for which terminal, as the tab bar shows them. */
+    private describeRequest(context: any, session: TerminalSessionWithTab): string {
+        const given = this.app.getParentTab(session.tab)?.customTitle || session.tab.customTitle;
+        return `${clientDisplayName(McpActivityService.clientOf(context))} · ${given || session.tab.title || `Terminal ${session.tabIndex}`}`;
     }
 
     private getKeyboardInteractivePrompt(session: TerminalSessionWithTab): any | null {
@@ -390,10 +424,15 @@ For split panes:
 - isFocusedPane: Whether this is the currently focused pane
 
 aiActivity (only for terminals an MCP client has used): busy {client, tool, runningForMs} while a
-command runs there, lastUsedBy / lastTool / lastUsedMsAgo, openedBy. Prefer terminals that are not busy.`,
+command runs there, lastUsedBy / lastTool / lastUsedMsAgo, openedBy, openedByYou.
+Prefer terminals you opened, and never ones that are busy: other AI clients may work in the rest.
+
+Terminals the user keeps from AI clients are not listed.`,
             schema: z.object({}),
-            handler: async () => {
-                const sessions = this.findTerminalSessions();
+            handler: async (_params: any, context?: any) => {
+                const all = this.findTerminalSessions();
+                const sessions = all.filter(s => this.access.canAccess(s.tab, McpActivityService.clientOf(context)));
+                const hidden = all.length - sessions.length;
                 const result = sessions.map(s => {
                     const tabAny = s.tab as any;
                     const keyboardInteractivePrompt = this.getKeyboardInteractivePrompt(s);
@@ -428,12 +467,17 @@ command runs there, lastUsedBy / lastTool / lastUsedMsAgo, openedBy. Prefer term
                         totalPanes: s.totalPanes,
                         isFocusedPane: s.isFocusedPane,
                         // Which AI client is using this terminal (omitted when none has)
-                        aiActivity: this.activity.describe(s.tab)
+                        aiActivity: this.activity.describe(s.tab, McpActivityService.clientOf(context))
                     };
                 });
 
                 this.logger.info(`Found ${result.length} terminal sessions`);
-                return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
+                return {
+                    content: [
+                        { type: 'text', text: JSON.stringify(result, null, 2) },
+                        ...(hidden ? [{ type: 'text', text: `${hidden} more terminal(s) are not listed: the user keeps them from AI clients or from other clients than the one that opened them (right-click the tab → AI (MCP) in Tabby).` }] : [])
+                    ]
+                };
             }
         };
     }
@@ -507,7 +551,7 @@ get_terminal_buffer or stop it with abort_command. The same choice applies when 
                 );
 
                 // Find session using locator
-                const session = this.findSessionByLocator({ sessionId, tabIndex, title, profileName });
+                const session = this.findSessionByLocator({ sessionId, tabIndex, title, profileName }, McpActivityService.clientOf(context));
 
                 if (!session) {
                     return {
@@ -524,12 +568,13 @@ get_terminal_buffer or stop it with abort_command. The same choice applies when 
                 let stopSemanticWatch: (() => void) | undefined;
                 let activeCommandRef: ActiveCommand | undefined;
                 let aborted = false;
-                let abortSource: 'client' | 'tool' | 'user' | undefined;
+                let abortSource: 'client' | 'tool' | 'user' | 'access' | undefined;
                 let finished = false;
                 let lease: ActivityLease | undefined;
                 let runTimeout = timeout;
                 const cancellation = context?.signal;
-                const cancelledResponse = () => ({
+                const waitAbort = new AbortController();
+                const cancelledResponse = () => abortSource === 'access' ? this.access.denied([session.tab]).toResponse() : ({
                     content: [{
                         type: 'text',
                         text: JSON.stringify({
@@ -542,9 +587,18 @@ get_terminal_buffer or stop it with abort_command. The same choice applies when 
                 });
                 const onClientAbort = () => {
                     if (finished) return;
-                    if (abortSource !== 'tool' && abortSource !== 'user') abortSource = 'client';
+                    if (!abortSource) abortSource = 'client';
                     aborted = true;
+                    waitAbort.abort();
                 };
+                // The user may withdraw access while the command waits or runs: stop reading the
+                // terminal, but leave the command itself alone.
+                const accessWatch = this.access.changed$.subscribe(() => {
+                    if (finished || this.access.canAccess(session.tab, McpActivityService.clientOf(context))) return;
+                    abortSource = 'access';
+                    aborted = true;
+                    waitAbort.abort();
+                });
                 try {
                     if (cancellation) {
                         if (cancellation.aborted) {
@@ -563,7 +617,7 @@ get_terminal_buffer or stop it with abort_command. The same choice applies when 
                         session.tab,
                         { client: McpActivityService.clientOf(context), tool: 'exec_command', timeoutMs: waitForOutput ? timeout : undefined },
                         timeout,
-                        cancellation,
+                        waitAbort.signal,
                         () => {
                             if (finished) return;
                             abortSource = 'user';
@@ -594,7 +648,7 @@ get_terminal_buffer or stop it with abort_command. The same choice applies when 
                     // Check pair programming mode
                     if (this.config.store.mcp?.pairProgrammingMode?.enabled) {
                         if (this.config.store.mcp?.pairProgrammingMode?.showConfirmationDialog) {
-                            const confirmed = await this.dialogService.showCommandConfirmation(command, session.tabIndex);
+                            const confirmed = await this.dialogService.showCommandConfirmation(command, this.describeRequest(context, session));
                             if (!confirmed) {
                                 return {
                                     content: [{ type: 'text', text: JSON.stringify({ success: false, error: 'Command rejected by user' }) }]
@@ -728,6 +782,12 @@ get_terminal_buffer or stop it with abort_command. The same choice applies when 
 
                     finished = true;
 
+                    if (abortSource === 'access') {
+                        this._activeCommands.delete(session.sessionId);
+                        this._activeCommandsSubject.next(new Map(this._activeCommands));
+                        return cancelledResponse();
+                    }
+
                     // The wait ended without the command finishing: free the terminal for shell-like modes.
                     // Client cancellation always stops the wait; only the Ctrl+C follows onTimeout/the setting.
                     const timedOutAbort = result.timedOut === true && timeoutAction === 'abort';
@@ -772,6 +832,7 @@ get_terminal_buffer or stop it with abort_command. The same choice applies when 
                     };
                 } finally {
                     finished = true;
+                    accessWatch.unsubscribe();
                     cancellation?.removeEventListener('abort', onClientAbort);
                     stopSemanticWatch?.();
                     lease?.release();
@@ -1132,7 +1193,7 @@ Special keys: \\x03 (Ctrl+C), \\x04 (Ctrl+D), \\x1b (Escape), \\r (Enter)`,
             handler: async (params: { input: string; sessionId?: string; tabIndex?: number; title?: string; profileName?: string }, context?: any) => {
                 const { input, sessionId, tabIndex, title, profileName } = params;
 
-                const session = this.findSessionByLocator({ sessionId, tabIndex, title, profileName });
+                const session = this.findSessionByLocator({ sessionId, tabIndex, title, profileName }, McpActivityService.clientOf(context));
 
                 if (!session) {
                     return {
@@ -1166,7 +1227,7 @@ Special keys: \\x03 (Ctrl+C), \\x04 (Ctrl+D), \\x1b (Escape), \\r (Enter)`,
                 if (pairMode?.enabled && pairMode?.showConfirmationDialog) {
                     const confirmed = await this.dialogService.showOperationConfirmation(
                         'send_input',
-                        session.tab.title || `Terminal ${session.tabIndex}`,
+                        this.describeRequest(context, session),
                         `Terminal input after escape decoding:\n${JSON.stringify(processedInput)}`
                     );
                     if (!confirmed) {
@@ -1214,6 +1275,9 @@ Special keys: \\x03 (Ctrl+C), \\x04 (Ctrl+D), \\x1b (Escape), \\r (Enter)`,
                         }]
                     };
                 }
+
+                // The user may have withdrawn access while this call waited.
+                this.access.assertAccess(session.tab, McpActivityService.clientOf(context));
 
                 try {
                     this.activity.send(session.tab, processedInput);
@@ -1275,9 +1339,9 @@ Session targeting: sessionId (recommended) > tabIndex > title > profileName`,
                 tabIndex?: number;
                 title?: string;
                 profileName?: string;
-            }) => {
+            }, context?: any) => {
                 const { response, responses, sessionId, tabIndex, title, profileName } = params;
-                const session = this.findSessionByLocator({ sessionId, tabIndex, title, profileName });
+                const session = this.findSessionByLocator({ sessionId, tabIndex, title, profileName }, McpActivityService.clientOf(context));
 
                 if (!session) {
                     return {
@@ -1362,7 +1426,7 @@ Session targeting: sessionId (recommended) > tabIndex > title > profileName`,
                 if (pairMode?.enabled && pairMode?.showConfirmationDialog) {
                     const confirmed = await this.dialogService.showOperationConfirmation(
                         'submit_keyboard_interactive_response',
-                        session.tab.title || `Terminal ${session.tabIndex}`,
+                        this.describeRequest(context, session),
                         `${providedResponses.length} keyboard-interactive response(s)`
                     );
                     if (!confirmed) {
@@ -1439,7 +1503,7 @@ Session targeting: sessionId (recommended) > tabIndex > title > profileName`,
                 profileName?: string;
                 timeout?: number;
             }, context?: any) => {
-                const session = this.findSessionByLocator(params);
+                const session = this.findSessionByLocator(params, McpActivityService.clientOf(context));
                 if (!session) {
                     return {
                         content: [{
@@ -1603,7 +1667,7 @@ Session targeting: sessionId (recommended) > tabIndex > title > profileName`,
                 title: z.string().optional().describe('Match by title'),
                 profileName: z.string().optional().describe('Match by profile name')
             }),
-            handler: async (params: { sessionId?: string; tabIndex?: number; title?: string; profileName?: string }) => {
+            handler: async (params: { sessionId?: string; tabIndex?: number; title?: string; profileName?: string }, context?: any) => {
                 const environmentDetectionConfig = this.config.store.mcp?.environmentDetection;
                 if (environmentDetectionConfig?.enabled === false) {
                     return {
@@ -1618,7 +1682,7 @@ Session targeting: sessionId (recommended) > tabIndex > title > profileName`,
                     };
                 }
 
-                const session = this.findSessionByLocator(params);
+                const session = this.findSessionByLocator(params, McpActivityService.clientOf(context));
 
                 if (!session) {
                     return {
@@ -1751,10 +1815,10 @@ Session targeting: sessionId (recommended) > tabIndex > title > profileName`,
                 lastNLines?: number;
                 startLine?: number;
                 endLine?: number;
-            }) => {
+            }, context?: any) => {
                 const { sessionId, tabIndex, title, profileName, lastNLines, startLine, endLine } = params;
 
-                const session = this.findSessionByLocator({ sessionId, tabIndex, title, profileName });
+                const session = this.findSessionByLocator({ sessionId, tabIndex, title, profileName }, McpActivityService.clientOf(context));
 
                 if (!session) {
                     return {
@@ -1835,7 +1899,7 @@ Session targeting: sessionId (recommended) > tabIndex > title > profileName`,
             handler: async (params: { sessionId?: string; tabIndex?: number; title?: string; profileName?: string }, context?: any) => {
                 const { sessionId, tabIndex, title, profileName } = params;
 
-                const session = this.findSessionByLocator({ sessionId, tabIndex, title, profileName });
+                const session = this.findSessionByLocator({ sessionId, tabIndex, title, profileName }, McpActivityService.clientOf(context));
 
                 if (!session) {
                     return {
@@ -1886,8 +1950,9 @@ Session targeting: sessionId (recommended) > tabIndex > title > profileName`,
             name: 'get_command_status',
             description: 'Get the status of active/running commands across all terminals',
             schema: z.object({}),
-            handler: async () => {
-                const activeCommands = Array.from(this._activeCommands.entries()).map(([sessionId, cmd]) => ({
+            handler: async (_params: any, context?: any) => {
+                const visible = new Set(this.findTerminalSessions().filter(s => this.access.canAccess(s.tab, McpActivityService.clientOf(context))).map(s => s.sessionId));
+                const activeCommands = Array.from(this._activeCommands.entries()).filter(([sessionId]) => visible.has(sessionId)).map(([sessionId, cmd]) => ({
                     sessionId,
                     tabIndex: cmd.tabId,
                     command: cmd.command,
@@ -1920,10 +1985,10 @@ After focusing, commands sent to that split tab will go to the focused pane.`,
             schema: z.object({
                 sessionId: z.string().describe('Session ID of the pane to focus (from get_session_list)')
             }),
-            handler: async (params: { sessionId: string }) => {
+            handler: async (params: { sessionId: string }, context?: any) => {
                 const { sessionId } = params;
 
-                const session = this.findSessionByLocator({ sessionId });
+                const session = this.findSessionByLocator({ sessionId }, McpActivityService.clientOf(context));
                 if (!session) {
                     return {
                         content: [{

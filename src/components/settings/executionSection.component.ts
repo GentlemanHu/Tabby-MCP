@@ -1,46 +1,14 @@
 import { Component, OnInit } from '@angular/core';
 import {
-  ExecRule, LINE_ENDINGS, RULE_MODES, TEMPLATE_ESCAPES, compilePromptPattern, validateTemplate
+  ExecRule, LINE_ENDINGS, RULE_MODES, TEMPLATE_ESCAPES, compilePromptPattern, missingTemplateQuote, validateTemplate
 } from '../../tools/execDrivers';
+import { compileMatch } from '../../utils/accessRules';
 import { McpSettingsContext } from './settingsContext.service';
 import { SECTION_STYLES } from './settingsStyles';
 
 @Component({
   selector: 'mcp-settings-execution',
   template: `
-    <h4 class="group-title">{{ t('mcp.group.activity') }}</h4>
-    <div class="form-line">
-      <div class="header">
-        <div class="title">{{ t('mcp.activity.showIndicators') }}</div>
-        <div class="description">{{ t('mcp.activity.showIndicators.desc') }}</div>
-      </div>
-      <toggle [(ngModel)]="ctx.mcp.activity.showIndicators" (ngModelChange)="ctx.save()"></toggle>
-    </div>
-    <div class="form-line">
-      <div class="header">
-        <div class="title">{{ t('mcp.activity.lockInput') }}</div>
-        <div class="description">{{ t('mcp.activity.lockInput.desc') }}</div>
-      </div>
-      <toggle [(ngModel)]="ctx.mcp.activity.lockInput" (ngModelChange)="ctx.save()"></toggle>
-    </div>
-    <div class="form-line" [class.is-off]="!ctx.mcp.activity.showIndicators">
-      <div class="header">
-        <div class="title">{{ t('mcp.activity.recentSeconds') }}</div>
-        <div class="description">{{ t('mcp.activity.recentSeconds.desc') }}</div>
-      </div>
-      <div class="unit-input">
-        <input type="number" class="form-control" [(ngModel)]="ctx.mcp.activity.recentSeconds" min="0" max="3600" step="5" (change)="ctx.save()">
-        <span class="unit">{{ t('mcp.common.sec') }}</span>
-      </div>
-    </div>
-    <div class="form-line" *ngIf="dockSupported">
-      <div class="header">
-        <div class="title">{{ t('mcp.activity.dockBadge') }}</div>
-        <div class="description">{{ t('mcp.activity.dockBadge.desc') }}</div>
-      </div>
-      <toggle [(ngModel)]="ctx.mcp.activity.dockBadge" (ngModelChange)="ctx.save()"></toggle>
-    </div>
-
     <h4 class="group-title">{{ t('mcp.group.focus') }}</h4>
     <div class="form-line">
       <div class="header">
@@ -62,6 +30,14 @@ import { SECTION_STYLES } from './settingsStyles';
         <div class="description">{{ t('mcp.backgroundExecution.wakeRestored.desc') }}</div>
       </div>
       <toggle [(ngModel)]="ctx.mcp.backgroundExecution.wakeRestoredTabs" (ngModelChange)="ctx.save()"></toggle>
+    </div>
+
+    <div class="form-line">
+      <div class="header">
+        <div class="title">{{ t('mcp.activity.lockInput') }}</div>
+        <div class="description">{{ t('mcp.activity.lockInput.desc') }}</div>
+      </div>
+      <toggle [(ngModel)]="ctx.mcp.activity.lockInput" (ngModelChange)="ctx.save()"></toggle>
     </div>
 
     <h4 class="group-title">{{ t('mcp.exec.title') }}</h4>
@@ -162,7 +138,6 @@ export class McpExecutionSectionComponent implements OnInit {
   readonly ruleModes = RULE_MODES;
   readonly lineEndings = LINE_ENDINGS;
   readonly templateEscapes = TEMPLATE_ESCAPES;
-  readonly dockSupported = typeof process !== 'undefined' && (process.platform === 'darwin' || process.platform === 'linux');
 
   constructor(public ctx: McpSettingsContext) { }
 
@@ -214,11 +189,15 @@ export class McpExecutionSectionComponent implements OnInit {
   }
 
   templateProblem(rule: ExecRule): string | null {
-    return rule.mode === 'template' ? validateTemplate(rule.template) : null;
+    if (rule.mode !== 'template') {
+      return null;
+    }
+    const quote = missingTemplateQuote(rule.template, rule.escape);
+    return validateTemplate(rule.template) || (quote && this.t('mcp.exec.escape.needsQuote', { example: `${quote}{command}${quote}` }));
   }
 
   patternProblem(rule: ExecRule): string | null {
-    return compilePromptPattern(rule.promptPattern).error || null;
+    return compileMatch(rule.match).error || compilePromptPattern(rule.promptPattern).error || null;
   }
 
   modeLabel(mode: string): string {

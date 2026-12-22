@@ -4,12 +4,20 @@ import { Subject } from 'rxjs';
 import { McpLoggerService } from './mcpLogger.service';
 import { McpI18nService } from './i18n.service';
 import { ActivityOverlay, OverlayLevel } from './activityOverlay';
+import { clientColor, clientDisplayName, clientTextColor } from '../utils/clientIdentity';
 
 /** Who is calling (see McpService: handlers receive it as `extra.mcpClient`). */
 export interface ActivityClient {
     sessionId: string;
     name: string;
+    /** Name with a number when several clients of that name are connected */
+    label?: string;
 }
+
+/** Client that opened a terminal; on the tab instance, saved and restored with it (McpTabAccessService). */
+export const OPENED_BY_KEY = 'mcpOpenedBy';
+
+const nameOf = (client: ActivityClient): string => client.label || client.name;
 
 export interface ActivityInfo {
     client: ActivityClient;
@@ -54,12 +62,15 @@ interface TabState {
     holder?: Holder;
     waiters: Array<() => void>;
     lastUsed?: { client: ActivityClient; tool: string; at: number };
-    openedBy?: ActivityClient;
     overlay?: ActivityOverlay;
     progressTimer?: ReturnType<typeof setInterval>;
     destroySub?: { unsubscribe(): void };
     patchedSendInput?: { previousOwn?: any };
+    accessMarker?: AccessMarker;
 }
+
+/** Tag for terminals the user blocked, or allowed while only allowed terminals are accessible. */
+export type AccessMarker = 'blocked' | 'allowed' | undefined;
 
 const ANONYMOUS: ActivityClient = { sessionId: '', name: 'HTTP API' };
 
@@ -81,18 +92,23 @@ export class McpActivityService {
         private config: ConfigService,
         private logger: McpLoggerService,
         private i18n: McpI18nService
-    ) { }
+    ) {
+        // Colors, names and what to show can change at any time
+        this.config.changed$?.subscribe(() => Array.from(this.states.keys()).forEach(tab => this.render(tab)));
+    }
 
     static clientOf(context: any): ActivityClient {
         const client = context?.mcpClient;
         return client && typeof client.name === 'string' ? client : ANONYMOUS;
     }
 
-    private get settings(): { showIndicators: boolean; lockInput: boolean; recentSeconds: number; dockBadge: boolean } {
+    private get settings(): { chip: 'always' | 'busy' | 'never'; frame: boolean; showIndicators: boolean; lockInput: boolean; recentSeconds: number; dockBadge: boolean } {
         const activity = this.config.store?.mcp?.activity || {};
         const recent = Number(activity.recentSeconds);
         return {
             showIndicators: activity.showIndicators !== false,
+            chip: activity.terminalChip === 'busy' || activity.terminalChip === 'never' ? activity.terminalChip : 'always',
+            frame: activity.frame !== false,
             lockInput: activity.lockInput === true,
             recentSeconds: Number.isFinite(recent) && recent >= 0 ? Math.min(recent, 3600) : 30,
             dockBadge: activity.dockBadge !== false
@@ -186,9 +202,52 @@ export class McpActivityService {
 
     markOpened(tab: any, client: ActivityClient): void {
         const state = this.stateFor(tab);
-        state.openedBy = client;
+        tab[OPENED_BY_KEY] = { sessionId: client.sessionId, name: client.name, label: client.label };
+        tab.recoveryStateChangedHint?.next?.();
         state.lastUsed = { client, tool: 'open', at: Date.now() };
         this.update(tab);
+    }
+
+    openedBy(tab: any): ActivityClient | undefined {
+        const client = tab?.[OPENED_BY_KEY];
+        return client && typeof client.name === 'string' ? client : undefined;
+    }
+
+    isBusy(tab: any): boolean {
+        return !!this.states.get(tab)?.holder;
+    }
+
+    isBlocked(tab: any): boolean {
+        return this.states.get(tab)?.accessMarker === 'blocked';
+    }
+
+    /** Client working in a terminal now or a moment ago. */
+    userOf(tab: any): ActivityClient | undefined {
+        const state = this.states.get(tab);
+        return state?.holder?.client
+            ?? (state?.lastUsed && Date.now() - state.lastUsed.at < this.settings.recentSeconds * 1000 ? state.lastUsed.client : undefined);
+    }
+
+    /** What runs in a terminal, for the context menu. */
+    runningIn(tab: any): { client: ActivityClient; tool: string; time: string; stop?: () => void } | undefined {
+        const holder = this.states.get(tab)?.holder;
+        return holder && {
+            client: holder.client,
+            tool: holder.tool,
+            time: formatDuration(Date.now() - holder.since),
+            stop: holder.onStop && (() => this.stopHolder(tab))
+        };
+    }
+
+    /** Set by McpTabAccessService. */
+    setAccessMarker(tab: any, marker: AccessMarker): void {
+        const state = this.states.get(tab);
+        // A restored terminal opened by AI has no state yet but shows its tag
+        if (state ? state.accessMarker === marker : !marker && !this.openedBy(tab)) {
+            return;
+        }
+        this.stateFor(tab).accessMarker = marker;
+        this.render(tab);
     }
 
     /** Write to a terminal on behalf of MCP; passes an input lock set by this service. */
@@ -202,20 +261,21 @@ export class McpActivityService {
     }
 
     /** Activity summary for get_session_list; undefined when no client has used the tab. */
-    describe(tab: any): any {
+    describe(tab: any, client?: ActivityClient): any {
         const state = this.states.get(tab);
-        if (!state || (!state.holder && !state.lastUsed && !state.openedBy)) {
+        const opener = this.openedBy(tab);
+        if (!state?.holder && !state?.lastUsed && !opener) {
             return undefined;
         }
         const now = Date.now();
         return {
-            ...(state.holder ? { busy: this.describeHolder(state.holder) } : {}),
-            ...(state.lastUsed ? {
-                lastUsedBy: state.lastUsed.client.name,
+            ...(state?.holder ? { busy: this.describeHolder(state.holder) } : {}),
+            ...(state?.lastUsed ? {
+                lastUsedBy: nameOf(state.lastUsed.client),
                 lastTool: state.lastUsed.tool,
                 lastUsedMsAgo: now - state.lastUsed.at
             } : {}),
-            ...(state.openedBy ? { openedBy: state.openedBy.name } : {})
+            ...(opener ? { openedBy: nameOf(opener), openedByYou: opener.sessionId === client?.sessionId } : {})
         };
     }
 
@@ -236,16 +296,16 @@ export class McpActivityService {
         for (const [tab, state] of this.states) {
             const title = String(tab?.customTitle || tab?.title || '');
             if (state.holder) {
-                rows.push({ tab, title, client: state.holder.client.name, tool: state.holder.tool, runningForMs: now - state.holder.since });
+                rows.push({ tab, title, client: nameOf(state.holder.client), tool: state.holder.tool, runningForMs: now - state.holder.since });
             } else if (state.lastUsed && now - state.lastUsed.at < this.settings.recentSeconds * 1000) {
-                rows.push({ tab, title, client: state.lastUsed.client.name, tool: state.lastUsed.tool, lastUsedMsAgo: now - state.lastUsed.at });
+                rows.push({ tab, title, client: nameOf(state.lastUsed.client), tool: state.lastUsed.tool, lastUsedMsAgo: now - state.lastUsed.at });
             }
         }
         return rows;
     }
 
     private describeHolder(holder: Holder): BusyDescription {
-        return { client: holder.client.name, tool: holder.tool, runningForMs: Date.now() - holder.since };
+        return { client: nameOf(holder.client), tool: holder.tool, runningForMs: Date.now() - holder.since };
     }
 
     private stateFor(tab: any): TabState {
@@ -355,7 +415,10 @@ export class McpActivityService {
             return;
         }
         const host: HTMLElement | undefined = tab?.element?.nativeElement;
-        const level = this.levelOf(state);
+        const { chip, frame } = this.settings;
+        const current = this.levelOf(tab, state);
+        const level = current === 'busy' || chip === 'always' ? current : 'none';
+        const opener = this.openedBy(tab);
         if (!host || level === 'none' || !this.settings.showIndicators) {
             state.overlay?.destroy();
             state.overlay = undefined;
@@ -374,8 +437,12 @@ export class McpActivityService {
             const elapsed = formatDuration(now - holder.since);
             state.overlay.render({
                 level,
-                label: `${holder.client.name} · ${holder.tool} · ${elapsed}`,
-                tooltip: t('mcp.activity.busyTooltip', { client: holder.client.name, tool: holder.tool, time: elapsed }),
+                color: clientColor(holder.client),
+                textColor: clientTextColor(holder.client),
+                hideFrame: !frame,
+                hideChip: chip === 'never',
+                label: `${clientDisplayName(holder.client)} · ${holder.tool} · ${elapsed}`,
+                tooltip: t('mcp.activity.busyTooltip', { client: nameOf(holder.client), tool: holder.tool, time: elapsed }),
                 locked: !!state.patchedSendInput && !holder.takenOver,
                 stopLabel: holder.onStop ? t('mcp.activity.stop') : undefined,
                 takeOverLabel: t('mcp.activity.takeOver')
@@ -384,34 +451,43 @@ export class McpActivityService {
             const used = state.lastUsed!;
             state.overlay.render({
                 level,
-                label: used.client.name,
-                tooltip: t('mcp.activity.recentTooltip', { client: used.client.name, tool: used.tool, time: formatDuration(now - used.at) }),
+                color: clientColor(used.client),
+                label: clientDisplayName(used.client),
+                tooltip: t('mcp.activity.recentTooltip', { client: nameOf(used.client), tool: used.tool, time: formatDuration(now - used.at) }),
                 locked: false
             });
+        } else if (level === 'blocked') {
+            state.overlay.render({ level, label: 'AI', tooltip: t('mcp.access.blockedTooltip'), locked: false });
         } else {
             state.overlay.render({
                 level,
-                label: 'AI',
-                tooltip: t('mcp.activity.openedTooltip', { client: state.openedBy!.name }),
+                color: opener && clientColor(opener),
+                label: opener ? clientDisplayName(opener) : 'AI',
+                tooltip: opener
+                    ? t('mcp.activity.openedTooltip', { client: nameOf(opener) })
+                    : t('mcp.access.allowedTooltip'),
                 locked: false
             });
         }
     }
 
-    private levelOf(state: TabState): OverlayLevel {
+    private levelOf(tab: any, state: TabState): OverlayLevel {
         if (state.holder) {
             return 'busy';
+        }
+        if (state.accessMarker === 'blocked') {
+            return 'blocked';
         }
         if (state.lastUsed && Date.now() - state.lastUsed.at < this.settings.recentSeconds * 1000) {
             return 'recent';
         }
-        return state.openedBy ? 'opened' : 'none';
+        return this.openedBy(tab) || state.accessMarker === 'allowed' ? 'opened' : 'none';
     }
 
     private stopHolder(tab: any): void {
         const holder = this.states.get(tab)?.holder;
         if (holder?.onStop) {
-            this.logger.info(`[Activity] Stopped by the user: ${holder.client.name} ${holder.tool}`);
+            this.logger.info(`[Activity] Stopped by the user: ${nameOf(holder.client)} ${holder.tool}`);
             holder.onStop();
         }
     }

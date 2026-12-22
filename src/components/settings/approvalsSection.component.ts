@@ -37,6 +37,18 @@ import { SECTION_STYLES } from './settingsStyles';
       </div>
     </div>
     <div class="callout" *ngIf="!pp.enabled || !pp.showConfirmationDialog">{{ t('mcp.pairProgramming.offWarn') }}</div>
+    <div class="form-line">
+      <div class="header">
+        <div class="title">{{ t('mcp.close.title') }}</div>
+        <div class="description">{{ t('mcp.close.desc') }}</div>
+      </div>
+      <select class="form-control" [(ngModel)]="ctx.mcp.closeConfirmation" (ngModelChange)="ctx.save()">
+        <option value="others">{{ t('mcp.close.others') }}</option>
+        <option value="always">{{ t('mcp.close.always') }}</option>
+        <option value="never">{{ t('mcp.close.never') }}</option>
+      </select>
+    </div>
+    <mcp-settings-tab-access></mcp-settings-tab-access>
   `,
   styles: [SECTION_STYLES]
 })

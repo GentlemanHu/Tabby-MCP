@@ -7,9 +7,9 @@ import { McpLoggerService } from '../../services/mcpLogger.service';
 import { PluginUpdateService } from '../../services/pluginUpdate.service';
 import { PLUGIN_VERSION } from '../../version';
 
-export type SettingsSection = 'overview' | 'connection' | 'approvals' | 'execution' | 'sftp' | 'advanced' | 'releases';
+export type SettingsSection = 'overview' | 'connection' | 'approvals' | 'appearance' | 'execution' | 'sftp' | 'advanced' | 'releases';
 
-export const SETTINGS_SECTIONS: SettingsSection[] = ['overview', 'connection', 'approvals', 'execution', 'sftp', 'advanced', 'releases'];
+export const SETTINGS_SECTIONS: SettingsSection[] = ['overview', 'connection', 'approvals', 'appearance', 'execution', 'sftp', 'advanced', 'releases'];
 
 const LAST_SECTION_KEY = 'tabby-mcp.settings.section';
 
@@ -141,9 +141,21 @@ export class McpSettingsContext {
         mcp.authentication ??= { enabled: false, apiKeys: [] };
         mcp.activity ??= {};
         mcp.activity.showIndicators ??= true;
+        mcp.activity.groupTabs ??= true;
+        mcp.activity.tabStyle ??= 'ring';
+        mcp.activity.animate ??= true;
+        mcp.activity.terminalChip ??= 'always';
+        mcp.activity.frame ??= true;
+        mcp.activity.clients ??= [];
+        mcp.showGuide ??= true;
         mcp.activity.lockInput ??= false;
         mcp.activity.recentSeconds ??= 30;
         mcp.activity.dockBadge ??= true;
+        mcp.closeConfirmation ??= 'others';
+        mcp.tabAccess ??= {};
+        mcp.tabAccess.mode ??= 'all';
+        mcp.tabAccess.rules ??= [];
+        mcp.tabAccess.separateClients ??= false;
         mcp.sessionIdleMinutes ??= 10;
         mcp.pairProgrammingMode.confirmFileOperations ??= true;
         if (!mcp.bindAddress) {

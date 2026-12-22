@@ -7,6 +7,8 @@ import { McpLoggerService } from '../services/mcpLogger.service';
 import { McpTool } from '../types/types';
 import { TerminalToolCategory } from './terminal';
 import { ActivityClient, McpActivityService } from '../services/mcpActivity.service';
+import { AI_TITLE_KEY, McpTabAccessService, TabAccessError } from '../services/tabAccess.service';
+import { McpTabStripService } from '../services/tabStrip.service';
 
 /**
  * Tab Management Tools Category - Comprehensive tab and profile management
@@ -21,7 +23,9 @@ export class TabManagementToolCategory extends BaseToolCategory {
         private config: ConfigService,
         private profilesService: ProfilesService,
         @Inject(forwardRef(() => TerminalToolCategory)) private terminalTools: TerminalToolCategory,
-        private activity: McpActivityService
+        private activity: McpActivityService,
+        private access: McpTabAccessService,
+        private strip: McpTabStripService
     ) {
         super(logger);
         this.initializeTools();
@@ -105,8 +109,17 @@ export class TabManagementToolCategory extends BaseToolCategory {
      * Find tab by flexible locator
      * Priority: tabId (stable) > tabIndex (legacy) > title (partial match)
      * If no locator is provided, returns the currently active/focused tab
+     * Throws TabAccessError when the tab is one the user keeps from AI clients.
      */
-    private findTabByLocator(locator: { tabId?: string; tabIndex?: number; title?: string }): BaseTabComponent | null {
+    private findTabByLocator(locator: { tabId?: string; tabIndex?: number; title?: string }, client: ActivityClient): BaseTabComponent | null {
+        const tab = this.matchTab(locator, client);
+        if (tab) {
+            this.access.assertTabAccess(tab, client);
+        }
+        return tab;
+    }
+
+    private matchTab(locator: { tabId?: string; tabIndex?: number; title?: string }, client: ActivityClient): BaseTabComponent | null {
         this.logger.debug(`findTabByLocator called with: ${JSON.stringify(locator)}`);
 
         // If no locator parameters provided, return the currently active tab
@@ -142,7 +155,8 @@ export class TabManagementToolCategory extends BaseToolCategory {
         // Priority 3: title (partial match, case-insensitive)
         if (locator.title) {
             const titleLower = locator.title.toLowerCase();
-            const found = this.app.tabs.find(tab => tab.title?.toLowerCase().includes(titleLower));
+            const matches = this.app.tabs.filter(tab => tab.title?.toLowerCase().includes(titleLower));
+            const found = matches.find(tab => this.access.canAccessTab(tab, client)) ?? matches[0];
             if (found) {
                 this.logger.debug(`Found tab by title: ${locator.title}`);
                 return found;
@@ -331,9 +345,23 @@ export class TabManagementToolCategory extends BaseToolCategory {
         }
     }
 
+    /** Name shown on the tab instead of the changing shell title; the user can rename it as usual. */
+    private nameTab(tab: any, title: string | undefined): void {
+        const name = typeof title === 'string' ? title.replace(/\s+/g, ' ').trim().slice(0, 60) : '';
+        if (!name) {
+            return;
+        }
+        tab[AI_TITLE_KEY] = name;
+        if (typeof tab.setCustomTitle === 'function') {
+            tab.setCustomTitle(name);
+        } else {
+            tab.customTitle = name;
+        }
+    }
+
     private async openProfileTabAndBuildResponse(
         profile: any,
-        params: { waitForReady?: boolean; timeout?: number },
+        params: { waitForReady?: boolean; timeout?: number; tabTitle?: string },
         sourceLabel: 'open_profile' | 'quick_connect',
         client: ActivityClient
     ): Promise<any> {
@@ -351,6 +379,11 @@ export class TabManagementToolCategory extends BaseToolCategory {
 
         const topLevelTab = this.app.getParentTab(tab) ?? tab;
         const tabId = this.getOrCreateTabId(topLevelTab);
+        if (tab instanceof BaseTerminalTabComponent) {
+            this.activity.markOpened(tab, client);
+        }
+        this.nameTab(topLevelTab, params?.tabTitle);
+        this.strip.placeNew(topLevelTab);
         const tabIndex = this.app.tabs.indexOf(topLevelTab);
         const isSSH = profile.type === 'ssh' || profile.type?.includes('ssh');
         const waitForReady = params?.waitForReady ?? isSSH;
@@ -358,7 +391,6 @@ export class TabManagementToolCategory extends BaseToolCategory {
         let sessionId: string | undefined;
         if (tab instanceof BaseTerminalTabComponent) {
             sessionId = this.terminalTools.getOrCreateSessionId(tab);
-            this.activity.markOpened(tab, client);
             this.logger.debug(`[${sourceLabel}] SessionId assigned: ${sessionId}`);
         }
 
@@ -492,10 +524,13 @@ export class TabManagementToolCategory extends BaseToolCategory {
         return {
             name: 'list_tabs',
             description: `List all open tabs in Tabby with stable IDs and metadata.
-Use tabId (stable) for reliable tab targeting; tabIndex may change if tabs are reordered.`,
+Use tabId (stable) for reliable tab targeting; tabIndex may change if tabs are reordered.
+Tabs the user keeps from AI clients are not listed; hiddenTabs counts them.`,
             schema: z.object({}),
-            handler: async () => {
-                const tabs = this.app.tabs.map((tab, index) => {
+            handler: async (_params: any, context?: any) => {
+                const visible = this.app.tabs.map((tab, index) => ({ tab, index })).filter(({ tab }) => this.access.canAccessTab(tab, McpActivityService.clientOf(context)));
+                const hiddenTabs = this.app.tabs.length - visible.length;
+                const tabs = visible.map(({ tab, index }) => {
                     const tabAny = tab as any;
                     const isTerminal = tab instanceof BaseTerminalTabComponent;
                     return {
@@ -517,7 +552,7 @@ Use tabId (stable) for reliable tab targeting; tabIndex may change if tabs are r
 
                 this.logger.info(`Listed ${tabs.length} tabs`);
                 return {
-                    content: [{ type: 'text', text: JSON.stringify({ success: true, tabs, count: tabs.length }, null, 2) }]
+                    content: [{ type: 'text', text: JSON.stringify({ success: true, tabs, count: tabs.length, ...(hiddenTabs ? { hiddenTabs } : {}) }, null, 2) }]
                 };
             }
         };
@@ -533,8 +568,8 @@ Tab targeting: tabId (stable, recommended) > tabIndex (legacy) > title (partial 
                 tabIndex: z.number().optional().describe('Tab index (legacy, may change)'),
                 title: z.string().optional().describe('Match by title (partial, case-insensitive)')
             }),
-            handler: async (params: { tabId?: string; tabIndex?: number; title?: string }) => {
-                const tab = this.findTabByLocator(params);
+            handler: async (params: { tabId?: string; tabIndex?: number; title?: string }, context?: any) => {
+                const tab = this.findTabByLocator(params, McpActivityService.clientOf(context));
 
                 if (!tab) {
                     return {
@@ -559,24 +594,64 @@ Tab targeting: tabId (stable, recommended) > tabIndex (legacy) > title (partial 
         };
     }
 
+    /** Longest wait for the user's answer to Tabby's own "close?" dialog, below common client timeouts. */
+    private closeAnswerWaitMs = 45000;
+
+    /**
+     * Whether Tabby may show its own question (SSH/Telnet connected, program running) before closing.
+     * Settings → MCP → Approvals: tabs this client did not open (default), every tab, or never.
+     */
+    private asksBeforeClosing(tab: BaseTabComponent, force: boolean, client: ActivityClient): boolean {
+        const policy = this.config.store.mcp?.closeConfirmation;
+        if (policy === 'always') {
+            return true;
+        }
+        if (force || policy === 'never') {
+            return false;
+        }
+        return !this.access.isOwnTab(tab, client);
+    }
+
+    private async closeOne(tab: BaseTabComponent, force: boolean, client: ActivityClient): Promise<'closed' | 'kept' | 'pinned' | 'waiting'> {
+        if ((tab as any).effectivelyPinned) {
+            return 'pinned';
+        }
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const closing = this.app.closeTab(tab, this.asksBeforeClosing(tab, force, client)).then(() => true);
+        const answered = await Promise.race([
+            closing,
+            new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), this.closeAnswerWaitMs); })
+        ]).finally(() => clearTimeout(timer));
+        if (!answered) {
+            closing.catch(error => this.logger.warn('Closing a tab failed:', error));
+        }
+        if (!this.app.tabs.includes(tab)) {
+            return 'closed';
+        }
+        return answered ? 'kept' : 'waiting';
+    }
+
     private createCloseTabTool(): McpTool {
         return {
             name: 'close_tab',
             description: `Close a specific tab. If no locator provided, closes the active tab.
+Tabby may ask the user first (open SSH/Telnet connection, program still running); depending on the settings
+tabs you opened yourself close without asking. success is false when the tab stayed open: the user declined,
+the tab is pinned, or awaitingUser is true because the user has not answered yet (do not call again).
 Tab targeting: tabId (stable, recommended) > tabIndex (legacy) > title (partial match)`,
             schema: z.object({
                 tabId: z.string().optional().describe('Stable tab ID (recommended)'),
                 tabIndex: z.number().optional().describe('Tab index (legacy)'),
                 title: z.string().optional().describe('Match by title'),
-                force: z.boolean().optional().describe('Force close without asking (default: false)')
+                force: z.boolean().optional().describe('Close without asking, unless the user set Tabby to always ask (default: false)')
             }),
-            handler: async (params: { tabId?: string; tabIndex?: number; title?: string; force?: boolean }) => {
+            handler: async (params: { tabId?: string; tabIndex?: number; title?: string; force?: boolean }, context?: any) => {
                 const { tabId, tabIndex, title, force = false } = params;
 
                 let tab: BaseTabComponent | null;
                 // If any locator is provided, use findTabByLocator
                 if (tabId || tabIndex !== undefined || title) {
-                    tab = this.findTabByLocator({ tabId, tabIndex, title });
+                    tab = this.findTabByLocator({ tabId, tabIndex, title }, McpActivityService.clientOf(context));
                 } else {
                     // Default to active tab
                     tab = this.app.activeTab;
@@ -587,12 +662,29 @@ Tab targeting: tabId (stable, recommended) > tabIndex (legacy) > title (partial 
                         content: [{ type: 'text', text: JSON.stringify({ success: false, error: 'No matching tab found' }) }]
                     };
                 }
+                this.access.assertTabAccess(tab, McpActivityService.clientOf(context));
 
                 const closedTitle = tab.title;
                 const closedTabId = this.getOrCreateTabId(tab);
-                await this.app.closeTab(tab, !force);
+                const outcome = await this.closeOne(tab, force, McpActivityService.clientOf(context));
 
-                this.logger.info(`Closed tab: ${closedTitle}`);
+                this.logger.info(`Close tab ${closedTitle}: ${outcome}`);
+                if (outcome !== 'closed') {
+                    return {
+                        content: [{
+                            type: 'text', text: JSON.stringify({
+                                success: false,
+                                tabId: closedTabId,
+                                ...(outcome === 'waiting' ? { awaitingUser: true } : {}),
+                                error: {
+                                    kept: 'The user chose to keep the tab open.',
+                                    pinned: 'The tab is pinned; the user has to unpin it first.',
+                                    waiting: 'Tabby is asking the user whether to close the tab. It closes if they confirm; check with list_tabs.'
+                                }[outcome]
+                            })
+                        }]
+                    };
+                }
                 return {
                     content: [{ type: 'text', text: JSON.stringify({ success: true, tabId: closedTabId, message: `Closed tab: ${closedTitle}` }) }]
                 };
@@ -603,22 +695,38 @@ Tab targeting: tabId (stable, recommended) > tabIndex (legacy) > title (partial 
     private createCloseAllTabsTool(): McpTool {
         return {
             name: 'close_all_tabs',
-            description: 'Close all open tabs',
+            description: 'Close all open tabs. Pinned tabs, tabs the user keeps from AI clients and tabs the user declines to close stay open.',
             schema: z.object({}),
-            handler: async () => {
+            handler: async (_params: any, context?: any) => {
                 const count = this.app.tabs.length;
-                const success = await this.app.closeAllTabs();
-
-                if (success) {
-                    this.logger.info(`Closed all ${count} tabs`);
-                    return {
-                        content: [{ type: 'text', text: JSON.stringify({ success: true, message: `Closed ${count} tabs` }) }]
-                    };
-                } else {
-                    return {
-                        content: [{ type: 'text', text: JSON.stringify({ success: false, error: 'Some tabs blocked closure' }) }]
-                    };
+                const closable = this.app.tabs.filter(tab => this.access.canAccessTab(tab, McpActivityService.clientOf(context)));
+                // One by one: Tabby's closeAllTabs() is meant for closing the window and leaves dead tabs behind
+                const outcomes: string[] = [];
+                for (const tab of closable) {
+                    const outcome = await this.closeOne(tab, false, McpActivityService.clientOf(context));
+                    outcomes.push(outcome);
+                    if (outcome === 'waiting') {
+                        break;
+                    }
                 }
+                const closed = outcomes.filter(outcome => outcome === 'closed').length;
+                const notes = [
+                    closable.length < count ? 'The user has not allowed AI clients to use some of the tabs.' : '',
+                    outcomes.includes('pinned') ? 'Pinned tabs stay open.' : '',
+                    outcomes.includes('kept') ? 'The user chose to keep some tabs open.' : '',
+                    outcomes.includes('waiting') ? 'Tabby is asking the user about a tab; the remaining tabs were not closed. Check with list_tabs.' : ''
+                ].filter(Boolean);
+                this.logger.info(`Closed ${closed} of ${count} tabs`);
+                return {
+                    content: [{
+                        type: 'text', text: JSON.stringify({
+                            success: closed === closable.length,
+                            message: `Closed ${closed} tabs`,
+                            ...(closed < count ? { keptTabs: count - closed, note: notes.join(' ') } : {}),
+                            ...(outcomes.includes('waiting') ? { awaitingUser: true } : {})
+                        })
+                    }]
+                };
             }
         };
     }
@@ -650,6 +758,7 @@ Tab targeting: tabId (stable, recommended) > tabIndex (legacy) > title (partial 
                         content: [{ type: 'text', text: JSON.stringify({ success: false, error: 'No tab to duplicate' }) }]
                     };
                 }
+                this.access.assertTabAccess(tab, McpActivityService.clientOf(context));
 
                 const newTab = await this.app.duplicateTab(tab);
 
@@ -668,13 +777,43 @@ Tab targeting: tabId (stable, recommended) > tabIndex (legacy) > title (partial 
         };
     }
 
+    /** Next/previous tab as Tabby does it, passing over tabs the user keeps from AI clients. */
+    private stepTab(direction: 1 | -1, client: ActivityClient): void {
+        const tabs = this.app.tabs;
+        if (tabs.every(tab => this.access.canAccessTab(tab, client))) {
+            if (direction === 1) {
+                this.app.nextTab();
+            } else {
+                this.app.previousTab();
+            }
+            return;
+        }
+        const start = this.app.activeTab ? tabs.indexOf(this.app.activeTab) : -1;
+        const cycle = this.config.store.appearance?.cycleTabs !== false;
+        for (let step = 1; step < tabs.length; step++) {
+            const position = start + step * direction;
+            if (!cycle && (position < 0 || position >= tabs.length)) {
+                break;
+            }
+            const tab = tabs[(position + tabs.length * 2) % tabs.length];
+            if (this.access.canAccessTab(tab, client)) {
+                this.app.selectTab(tab);
+                return;
+            }
+        }
+        // Nowhere to go: do not report the title of a tab the client may not see.
+        if (this.app.activeTab) {
+            this.access.assertTabAccess(this.app.activeTab, client);
+        }
+    }
+
     private createNextTabTool(): McpTool {
         return {
             name: 'next_tab',
             description: 'Switch to the next tab',
             schema: z.object({}),
-            handler: async () => {
-                this.app.nextTab();
+            handler: async (_params: any, context?: any) => {
+                this.stepTab(1, McpActivityService.clientOf(context));
                 const currentTab = this.app.activeTab;
 
                 this.logger.info(`Switched to next tab: ${currentTab?.title}`);
@@ -690,8 +829,8 @@ Tab targeting: tabId (stable, recommended) > tabIndex (legacy) > title (partial 
             name: 'previous_tab',
             description: 'Switch to the previous tab',
             schema: z.object({}),
-            handler: async () => {
-                this.app.previousTab();
+            handler: async (_params: any, context?: any) => {
+                this.stepTab(-1, McpActivityService.clientOf(context));
                 const currentTab = this.app.activeTab;
 
                 this.logger.info(`Switched to previous tab: ${currentTab?.title}`);
@@ -707,7 +846,10 @@ Tab targeting: tabId (stable, recommended) > tabIndex (legacy) > title (partial 
             name: 'move_tab_left',
             description: 'Move the active tab to the left',
             schema: z.object({}),
-            handler: async () => {
+            handler: async (_params: any, context?: any) => {
+                if (this.app.activeTab) {
+                    this.access.assertTabAccess(this.app.activeTab, McpActivityService.clientOf(context));
+                }
                 this.app.moveSelectedTabLeft();
                 const currentTab = this.app.activeTab;
                 const index = currentTab ? this.app.tabs.indexOf(currentTab) : -1;
@@ -725,7 +867,10 @@ Tab targeting: tabId (stable, recommended) > tabIndex (legacy) > title (partial 
             name: 'move_tab_right',
             description: 'Move the active tab to the right',
             schema: z.object({}),
-            handler: async () => {
+            handler: async (_params: any, context?: any) => {
+                if (this.app.activeTab) {
+                    this.access.assertTabAccess(this.app.activeTab, McpActivityService.clientOf(context));
+                }
                 this.app.moveSelectedTabRight();
                 const currentTab = this.app.activeTab;
                 const index = currentTab ? this.app.tabs.indexOf(currentTab) : -1;
@@ -743,10 +888,11 @@ Tab targeting: tabId (stable, recommended) > tabIndex (legacy) > title (partial 
             name: 'reopen_last_tab',
             description: 'Reopen the last closed tab',
             schema: z.object({}),
-            handler: async () => {
+            handler: async (_params: any, context?: any) => {
                 const tab = await this.app.reopenLastTab();
 
                 if (tab) {
+                    this.access.assertTabAccess(tab, McpActivityService.clientOf(context));
                     this.logger.info(`Reopened tab: ${tab.title}`);
                     return {
                         content: [{ type: 'text', text: JSON.stringify({ success: true, tabTitle: tab.title }) }]
@@ -772,7 +918,8 @@ Workflow: list_profiles() -> find desired profile -> open_profile(profileId="...
             schema: z.object({}),
             handler: async () => {
                 try {
-                    const profiles = await this.profilesService.getProfiles();
+                    const profiles = (await this.profilesService.getProfiles())
+                        .filter(p => this.access.profileAccess(p) !== 'block');
                     // Use 'profileId' to match open_profile parameter name
                     const formatted = profiles.map(p => ({
                         profileId: p.id,  // Field name matches open_profile's parameter
@@ -807,6 +954,7 @@ Usage: list_profiles() -> open_profile(profileId="...from list_profiles result")
 Parameters:
 - profileId: Use 'profileId' field from list_profiles (recommended)
 - profileName: Or match by name (partial, case-insensitive)
+- tabTitle: Short name for the tab, e.g. the task, so the user can tell your tabs apart
 - waitForReady: Wait for terminal/SSH to fully connect (default: true)
 - timeout: Timeout in ms when waiting (default: 30000)
 
@@ -823,10 +971,11 @@ NOTE: This opens a NEW tab. For existing connections, use get_session_list + exe
             schema: z.object({
                 profileId: z.string().optional().describe('profileId from list_profiles result'),
                 profileName: z.string().optional().describe('Profile name (partial match, case-insensitive)'),
+                tabTitle: z.string().optional().describe('Short name shown on the tab, e.g. the task it is for'),
                 waitForReady: z.boolean().optional().describe('Wait for connection (default: true for SSH, false for local)'),
                 timeout: z.number().optional().describe('Timeout in ms when waiting (default: 30000)')
             }),
-            handler: async (params: { profileId?: string; profileName?: string; waitForReady?: boolean; timeout?: number }, context?: any) => {
+            handler: async (params: { profileId?: string; profileName?: string; tabTitle?: string; waitForReady?: boolean; timeout?: number }, context?: any) => {
                 // Debug: log received params to diagnose parameter passing issues
                 this.logger.info(`[open_profile] Received params: ${JSON.stringify(params)}`);
 
@@ -865,14 +1014,20 @@ NOTE: This opens a NEW tab. For existing connections, use get_session_list + exe
                                 type: 'text', text: JSON.stringify({
                                     success: false,
                                     error: `Profile not found: ${profileId || profileName}`,
-                                    availableProfiles: profiles.map(p => ({ id: p.id, name: p.name }))
+                                    availableProfiles: profiles
+                                        .filter(p => this.access.profileAccess(p) !== 'block')
+                                        .map(p => ({ id: p.id, name: p.name }))
                                 })
                             }]
                         };
                     }
 
+                    this.access.assertProfile(profile);
                     return await this.openProfileTabAndBuildResponse(profile, params, 'open_profile', McpActivityService.clientOf(context));
                 } catch (error: any) {
+                    if (error instanceof TabAccessError) {
+                        throw error;
+                    }
                     this.logger.error('[open_profile] Error:', error);
                     return {
                         content: [{ type: 'text', text: JSON.stringify({ success: false, error: error.message }) }]
@@ -946,10 +1101,11 @@ Examples:
             schema: z.object({
                 query: z.string().describe('Connection target, e.g. user@host, user@host:port, telnet://host:23, socket://host:9000, serial:///dev/ttyUSB0'),
                 protocol: z.enum(['auto', 'ssh', 'telnet', 'socket', 'serial']).optional().describe('Protocol selection strategy (default: auto)'),
+                tabTitle: z.string().optional().describe('Short name shown on the tab, e.g. the task it is for'),
                 waitForReady: z.boolean().optional().describe('Wait for connection readiness (default: true for SSH, false for most others)'),
                 timeout: z.number().optional().describe('Timeout in ms when waiting (default: 30000)')
             }),
-            handler: async (params: { query: string; protocol?: 'auto' | 'ssh' | 'telnet' | 'socket' | 'serial'; waitForReady?: boolean; timeout?: number }, context?: any) => {
+            handler: async (params: { query: string; protocol?: 'auto' | 'ssh' | 'telnet' | 'socket' | 'serial'; tabTitle?: string; waitForReady?: boolean; timeout?: number }, context?: any) => {
                 // Debug: log received params
                 this.logger.debug(`quick_connect received params: ${JSON.stringify(params)}`);
 
@@ -1009,8 +1165,19 @@ Examples:
                     }
 
                     profile.type = profile.type || resolution.resolvedProtocol;
+                    this.access.assertProfile(profile);
+                    // The same server under a blocked profile stays blocked
+                    const host = String((profile.options as any)?.host ?? '').toLowerCase();
+                    if (host && this.access.rules.some(rule => rule.access === 'block')) {
+                        const sameHost = (await this.profilesService.getProfiles())
+                            .filter(p => String((p.options as any)?.host ?? '').toLowerCase() === host);
+                        sameHost.forEach(p => this.access.assertProfile(p));
+                    }
                     return await this.openProfileTabAndBuildResponse(profile, params, 'quick_connect', McpActivityService.clientOf(context));
                 } catch (error: any) {
+                    if (error instanceof TabAccessError) {
+                        throw error;
+                    }
                     this.logger.error('Error with quick connect:', error);
                     return {
                         content: [{ type: 'text', text: JSON.stringify({ success: false, error: error.message || 'Unknown error during quick connect' }) }]
@@ -1083,6 +1250,7 @@ The active tab must be inside a SplitTabComponent, or be a terminal that can be 
                         const focusedPane = splitTab.getFocusedTab();
 
                         if (focusedPane) {
+                            this.access.assertAccess(focusedPane, McpActivityService.clientOf(context));
                             const newTab = await (splitTab as any).splitTab(focusedPane, splitDir);
                             if (newTab) {
                                 this.markOpenedTerminals(newTab, context);
@@ -1100,6 +1268,8 @@ The active tab must be inside a SplitTabComponent, or be a terminal that can be 
                             }
                         }
                     }
+
+                    this.access.assertTabAccess(activeTab, McpActivityService.clientOf(context));
 
                     // Check if the parent is a SplitTabComponent
                     const parent = this.app.getParentTab(activeTab);
@@ -1145,6 +1315,9 @@ The active tab must be inside a SplitTabComponent, or be a terminal that can be 
                         content: [{ type: 'text', text: JSON.stringify({ success: false, error: 'Could not create split' }) }]
                     };
                 } catch (error: any) {
+                    if (error instanceof TabAccessError) {
+                        throw error;
+                    }
                     this.logger.error('Error splitting tab:', error);
                     return {
                         content: [{ type: 'text', text: JSON.stringify({ success: false, error: error.message }) }]

@@ -27,7 +27,7 @@
 > *Give your AI hands to work with.*
 
 <div align="center">
-  <img src="assets/tabby-mcp-intro.gif" width="100%" alt="Tabby-MCP Intro">
+  <img src="assets/tabby-mcp-demo.webp" width="100%" alt="A Tabby window in which Claude builds and tests a project and uploads it over SFTP while Codex queries its API and database, each in tabs of its own color. The user blocks one terminal, rejects a delete command and changes the tab style. At the end, tabby-mcp-server is found on Tabby's plugin page.">
 </div>
 
 ---
@@ -95,15 +95,25 @@ API key authentication is optional on `127.0.0.1` and is mandatory for `0.0.0.0`
 
 ### Method 1: Tabby Plugin Manager (Easiest)
 
-Search for `tabby-mcp-server` directly in Tabby's built-in Plugin Manager:
-
-<img width="640" height="262" alt="image" src="https://github.com/user-attachments/assets/0dc65801-1ad5-47fb-a666-779ac6c7d17e" />
-
-
-1. Open Tabby → **Settings** → **Plugins**
+1. Open Tabby → **Settings** → **Plugins** → **Available**
 2. Search for `tabby-mcp-server`
-3. Click **Install**
+3. Open **mcp-server** by **gentlemanhu** and click **Get**
 4. Restart Tabby
+
+<img src="assets/plugin-manager.png" width="640" alt="Tabby's plugin page after searching for tabby-mcp-server: the entry mcp-server, version 1.10.0, author gentlemanhu, with the buttons Get and Homepage">
+
+Tabby leaves out the `tabby-` prefix in this list, and moves a plugin to the **Installed** tab once it is installed; it no longer shows up in the search then.
+
+> [!IMPORTANT]
+> Other plugins have very similar names. This project is:
+>
+> | | |
+> |---|---|
+> | GitHub | [GentlemanHu/Tabby-MCP](https://github.com/GentlemanHu/Tabby-MCP) |
+> | npm | [`tabby-mcp-server`](https://www.npmjs.com/package/tabby-mcp-server), published from this repository |
+> | In Tabby | **mcp-server**, author **gentlemanhu** |
+>
+> The npm package `tabby-mcp` (shown as **mcp** in Tabby) belongs to a different project, whose GitHub repository happens to be called `tabby-mcp-server`.
 
 ---
 
@@ -369,7 +379,18 @@ Settings → MCP has one tab per topic. Every option keeps the config key it had
 | Approvals | Pair programming mode | Approval prompts for commands, raw input and keyboard-interactive answers | true |
 | Approvals | Ask before sensitive SFTP operations | Apply the prompt to SFTP reads, writes, transfers, deletes, renames and new folders | true |
 | Approvals | Play a sound with each request | System alert when a prompt appears in desktop Tabby | false |
-| Execution | AI activity | Frame, status chip with Stop and tab progress while an AI command runs; markers on terminals AI used (30 s) or opened; Dock badge | on |
+| Approvals | Ask before AI closes a tab | When Tabby itself would ask (SSH with "Warn when closing active connections", Telnet, a running program): unless that AI client opened the tab, always, or never | Unless that AI opened it |
+| Approvals | Terminal access | All terminals, or only those you allow (plus those AI opened); switches for open terminals and rules for profiles, groups and name / host patterns. Also in the right-click menu of tabs and terminals: **AI (MCP)** | All terminals |
+| Approvals | Keep AI clients apart | An AI client cannot see or use terminals another one opened; share single ones from the right-click menu | false |
+| Appearance | Show AI activity | Colors, groups, chip and frame below; off hides all of them | on |
+| Appearance | Style | Tabs of an AI client: a ring around the tab, a filled background, a line, or only a colored number | Ring |
+| Appearance | Group tabs by AI client | New tabs of an AI client open next to its other ones under a colored title; click the title to fold them, right-click it for more | on |
+| Appearance | Pulse while a command runs | Animation of the tab | on |
+| Appearance | Names and colors | Your own name and color for each client | automatic |
+| Appearance | Show the client in the terminal | Status chip with Stop: always, while a command runs, or never | Always |
+| Appearance | Mark recently used terminals for | How long the chip stays after an AI action (0 = off) | 30 s |
+| Appearance | Frame the terminal while a command runs | Outline in the client's color | on |
+| Appearance | Count busy terminals on the app icon | Dock badge on macOS, launcher badge on Linux desktops that support it | on |
 | Execution | Ignore my typing while AI runs a command | Drop keystrokes and pastes in that terminal until the command ends | false |
 | Execution | Run commands in the background | Run without switching tabs | false |
 | Execution | Switch to the terminal that runs a command | Select the target tab when background execution is off | true |
@@ -382,7 +403,21 @@ Settings → MCP has one tab per topic. Every option keeps the config key it had
 | Advanced | Close idle client sessions after | Release sessions of clients that left without disconnecting; returning clients resume automatically (0 = never) | 10 min |
 | Advanced | Session tracking, timing, logging | Stable UUIDs, session details, polling intervals, log level, log viewer/export | — |
 | Release notes | — | Notes for the installed version, earlier versions and an available update | — |
+| Release notes | Introduce new features after an update | A small card, shown once, with a three-step setup; **Show now** opens it again | on |
 | (config file) | Direct Tool API | Compatibility endpoint `/api/tool/:name` (`mcp.directToolApi.enabled`) | false |
+
+Colors and groups follow Tabby's own tab bar, whether it is at the top, bottom, left or right (Tabby's Settings → Window → **Tabs location**). For anything beyond the options, use Tabby's custom CSS: tabs of an AI client have the class `mcp-tab` and their color in `--mcp-client`.
+
+**Terminal access** decides which terminals AI clients see and use through this server. A terminal's own setting comes first, then a rule for its profile, then rules for groups (subgroups included) and patterns, where blocked beats allowed, then the general mode. Terminals that are off limits are not listed, and tools that target them return `accessDenied`. It does not limit what a command can do in a terminal you allowed: a shell there can still open its own `ssh` connection. Keep approvals on for that.
+
+| Pattern | Matches |
+|---------|---------|
+| `prod` | Any name or address containing `prod` (case-insensitive) |
+| `*.example.com`, `root@*`, `*:2222` | A whole name or address; `*` = any text, `?` = one character |
+| `/^(root\|admin)@/i` | JavaScript regular expression |
+| `ssh`, `local`, `telnet`, `serial` | The connection type (and names containing the word) |
+
+Patterns are compared with the profile name, its group names, the name you gave the tab, `host`, `user@host`, `host:port` and `user@host:port`. Titles set by programs are ignored.
 
 Click **Approve** or **Reject** to resolve an approval prompt. Clicking the backdrop or pressing Escape keeps it open until you choose or the two-minute timeout expires.
 
@@ -476,6 +511,20 @@ This project builds upon the work of [tabby-mcp-server](https://github.com/thuan
 ---
 
 ## 📝 Changelog
+
+### v1.11.0 (2026-12-22)
+
+Published to [GitHub](https://github.com/GentlemanHu/Tabby-MCP/releases/tag/v1.11.0) and npm (`tabby-mcp-server@1.11.0`). No setting was renamed or removed; existing configurations keep working.
+
+- Choose which terminals AI clients may use ([Issue #22](https://github.com/GentlemanHu/Tabby-MCP/issues/22)): right-click a tab or terminal → **AI (MCP)**, or Settings → MCP → Approvals → **Terminal access**. Per terminal, or with rules for profiles, groups and name / host patterns (wildcards, regular expressions), or only the terminals you allow; kept across restarts.
+- AI clients in the tab bar: tabs in the client's color, grouped per client under a title that folds them, with names set by the client (`tabTitle`).
+- Settings → MCP → **Appearance**: ring, fill, line or number only; your own names and colors per client; chip, frame and animation can each be changed or turned off.
+- After an update, a small card offers a short tour of new settings. Existing configurations work without changes.
+- Approval prompts say which AI client asks and for which tab.
+- Several AI clients: terminals can be kept private to the client that opened them (**Keep AI clients apart**), windows of the same program are numbered, and who opened a terminal survives a restart.
+- Tabs an AI client opened itself close without Tabby's "Disconnect?" question (Settings → MCP → Approvals → **Ask before AI closes a tab**), and `close_tab` reports when the tab stayed open.
+- `sftp_upload` reports success only when the server has the complete file; with slow servers it used to answer too early.
+- Tools called without a target use the active terminal instead of the first tab.
 
 ### v1.10.0 (2026-12-17)
 

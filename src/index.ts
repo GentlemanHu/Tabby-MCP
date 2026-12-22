@@ -1,20 +1,24 @@
-import { NgModule, OnDestroy } from '@angular/core';
+import { NgModule, NgZone, OnDestroy } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import TabbyCoreModule, {
     AppService,
     ConfigProvider,
-    ConfigService
+    ConfigService,
+    TabContextMenuItemProvider
 } from 'tabby-core';
 import { SettingsTabProvider } from 'tabby-settings';
 import { NgbModule } from '@ng-bootstrap/ng-bootstrap';
-import { Subscription } from 'rxjs';
+import { Subscription, merge } from 'rxjs';
 
 // Services
 import { McpService } from './services/mcpService';
 import { McpLoggerService } from './services/mcpLogger.service';
 import { McpConfigProvider } from './services/mcpConfigProvider';
 import { DialogService } from './services/dialog.service';
+import { McpTabAccessService } from './services/tabAccess.service';
+import { McpTabStripService } from './services/tabStrip.service';
+import { McpTabAccessMenuProvider } from './services/tabAccessMenu';
 
 // Tools
 import { TerminalToolCategory } from './tools/terminal';
@@ -28,6 +32,11 @@ import { McpOverviewSectionComponent } from './components/settings/overviewSecti
 import { McpMonitorDialogsComponent } from './components/settings/monitorDialogs.component';
 import { McpConnectionSectionComponent } from './components/settings/connectionSection.component';
 import { McpApprovalsSectionComponent } from './components/settings/approvalsSection.component';
+import { McpGuideComponent } from './components/guide.component';
+import { McpGuideService } from './services/guide.service';
+import { McpAppearanceSectionComponent } from './components/settings/appearanceSection.component';
+import { McpTabStyleComponent } from './components/settings/tabStyle.component';
+import { McpTabAccessSettingsComponent } from './components/settings/tabAccess.component';
 import { McpExecutionSectionComponent } from './components/settings/executionSection.component';
 import { McpSftpSectionComponent } from './components/settings/sftpSection.component';
 import { McpAdvancedSectionComponent } from './components/settings/advancedSection.component';
@@ -61,7 +70,8 @@ import './styles.scss';
         TabManagementToolCategory,
         SFTPToolCategory,
         { provide: SettingsTabProvider, useClass: McpSettingsTabProvider, multi: true },
-        { provide: ConfigProvider, useClass: McpConfigProvider, multi: true }
+        { provide: ConfigProvider, useClass: McpConfigProvider, multi: true },
+        { provide: TabContextMenuItemProvider, useClass: McpTabAccessMenuProvider, multi: true }
     ],
     declarations: [
         McpSettingsTabComponent,
@@ -69,6 +79,10 @@ import './styles.scss';
         McpMonitorDialogsComponent,
         McpConnectionSectionComponent,
         McpApprovalsSectionComponent,
+        McpTabAccessSettingsComponent,
+        McpAppearanceSectionComponent,
+        McpTabStyleComponent,
+        McpGuideComponent,
         McpExecutionSectionComponent,
         McpSftpSectionComponent,
         McpAdvancedSectionComponent,
@@ -78,6 +92,7 @@ import './styles.scss';
 export default class McpModule implements OnDestroy {
     private initialized = false;
     private appReadySubscription?: Subscription;
+    private uiSubscription?: Subscription;
     private shutdownInProgress = false;
 
     constructor(
@@ -87,9 +102,19 @@ export default class McpModule implements OnDestroy {
         private logger: McpLoggerService,
         private terminalTools: TerminalToolCategory,
         private tabManagementTools: TabManagementToolCategory,
-        private sftpTools: SFTPToolCategory
+        private sftpTools: SFTPToolCategory,
+        tabAccess: McpTabAccessService,
+        tabStrip: McpTabStripService,
+        private zone: NgZone,
+        private guide: McpGuideService
     ) {
         this.logger.info('MCP Module loading...');
+        tabAccess.start(
+            sessionId => this.mcpService.isClientConnected(sessionId),
+            client => this.mcpService.rememberClient(client)
+        );
+        tabStrip.start();
+        this.refreshUiAfterTools();
 
         // Register all tool categories with MCP service
         this.mcpService.registerToolCategory(this.terminalTools);
@@ -105,6 +130,7 @@ export default class McpModule implements OnDestroy {
         this.appReadySubscription = this.app.ready$.subscribe(() => {
             this.config.ready$.toPromise().then(() => {
                 this.initializeOnBoot();
+                this.guide.start();
             });
         });
 
@@ -112,6 +138,20 @@ export default class McpModule implements OnDestroy {
             window.addEventListener('beforeunload', this.handleBeforeUnload);
             window.addEventListener('unload', this.handleBeforeUnload);
         }
+    }
+
+    /**
+     * Tool calls arrive from Node's HTTP server, outside Angular: without this a tab opened, selected or
+     * closed by an AI client appears only when something else makes Tabby redraw, and a new terminal
+     * does not start until then.
+     */
+    private refreshUiAfterTools(): void {
+        this.uiSubscription = merge(this.app.tabsChanged$, this.app.tabOpened$, this.app.activeTabChange$).subscribe(() => {
+            if (!NgZone.isInAngularZone()) {
+                // Once the current step has finished, e.g. the new tab has its profile and title
+                this.zone.run(() => setTimeout(() => undefined));
+            }
+        });
     }
 
     /**
@@ -145,6 +185,7 @@ export default class McpModule implements OnDestroy {
 
     ngOnDestroy(): void {
         this.appReadySubscription?.unsubscribe();
+        this.uiSubscription?.unsubscribe();
 
         if (typeof window !== 'undefined') {
             window.removeEventListener('beforeunload', this.handleBeforeUnload);

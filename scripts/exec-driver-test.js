@@ -203,6 +203,11 @@ test('rules, templates, escapes and line endings', () => {
     assert.equal(d.ruleMatches(rule(''), identity), false);
     assert.equal(d.ruleMatches(rule('mikrotik', { enabled: false }), identity), false);
     assert.equal(d.ruleMatches(rule('/[/'), identity), false);
+    assert.equal(d.missingTemplateQuote('eval {command}', 'posix-single'), "'");
+    assert.equal(d.missingTemplateQuote("eval '{command}'", 'posix-single'), null);
+    assert.equal(d.missingTemplateQuote("iex 'x; {command}'", 'powershell-single'), null);
+    assert.equal(d.missingTemplateQuote('run {command}', 'double-quote'), '"');
+    assert.equal(d.missingTemplateQuote('run {command}', 'none'), null);
     assert.equal(d.findMatchingRule([rule('nope'), rule('edge', { id: '2' })], identity).id, '2');
 
     assert.equal(d.validateTemplate(':put "{start}"; {command}'), 'Template must contain {end}');

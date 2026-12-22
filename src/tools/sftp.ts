@@ -7,6 +7,9 @@ import { McpLoggerService } from '../services/mcpLogger.service';
 import { DialogService } from '../services/dialog.service';
 import { McpTool, SFTPFileInfo } from '../types/types';
 import { TerminalToolCategory } from './terminal';
+import { ActivityClient, McpActivityService } from '../services/mcpActivity.service';
+import { McpTabAccessService } from '../services/tabAccess.service';
+import { clientDisplayName } from '../utils/clientIdentity';
 import * as fs from 'fs';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
@@ -74,13 +77,16 @@ export class SFTPToolCategory extends BaseToolCategory {
     private _transferTasksSubject = new BehaviorSubject<TransferTask[]>([]);
     public readonly transferTasks$ = this._transferTasksSubject.asObservable();
     private maxTransferHistory = 100;
+    private readonly TRANSFER_POLL_MS = 500;
+    private readonly TRANSFER_STALL_MS = 2 * 60 * 1000;
 
     constructor(
         private app: AppService,
         private config: ConfigService,
         logger: McpLoggerService,
         private terminalTools: TerminalToolCategory,
-        private dialogService: DialogService
+        private dialogService: DialogService,
+        private access: McpTabAccessService
     ) {
         super(logger);
         if (sftpAvailable) {
@@ -95,12 +101,12 @@ export class SFTPToolCategory extends BaseToolCategory {
      * Pair programming gate for state-changing/sensitive SFTP operations (Issue #9).
      * Returns true when the operation may proceed.
      */
-    private async confirmSftpOperation(operation: string, connectionName: string, detail: string): Promise<boolean> {
+    private async confirmSftpOperation(operation: string, connectionName: string, detail: string, context: any): Promise<boolean> {
         const pairMode = this.config.store.mcp?.pairProgrammingMode;
         if (!pairMode?.enabled || !pairMode?.showConfirmationDialog || pairMode?.confirmFileOperations === false) {
             return true;
         }
-        return this.dialogService.showOperationConfirmation(operation, connectionName, detail);
+        return this.dialogService.showOperationConfirmation(operation, `${clientDisplayName(McpActivityService.clientOf(context))} · ${connectionName}`, detail);
     }
 
     /** Standard rejection response when the user denies an SFTP operation */
@@ -162,34 +168,30 @@ export class SFTPToolCategory extends BaseToolCategory {
     }
 
     /**
-     * Wait for transfer to complete with a polling fallback.
-     * 
-     * Tabby's SFTP API (based on russh) may not always resolve the Promise
-     * even when the transfer is complete. This method uses Promise.race to
-     * detect completion via polling the isComplete() method.
-     * 
-     * Also checks for SSH session disconnection to prevent infinite waits.
-     * 
-     * @param sftpPromise - The original sftpSession.upload/download promise
-     * @param transferObj - StreamFileUpload or StreamFileDownload with isComplete()
-     * @param sshSession - Optional SSH session to check for disconnection
-     * @param pollIntervalMs - How often to check isComplete()
-     * @param maxWaitMs - Maximum time to wait before timing out (0 = no timeout)
+     * Wait for a transfer. Tabby's promise decides; it settles after the last step on the server.
+     *
+     * The promise may not always settle even though the work is done. So once all data has passed,
+     * `verify` looks for proof of completion. "All data has passed" alone proves nothing: Tabby still
+     * closes an upload and renames it into place, which can take long or be refused.
+     *
+     * Also ends the wait when the transfer is cancelled, the SSH connection is lost, or nothing
+     * has happened for TRANSFER_STALL_MS after the last data.
      */
     private async waitForTransferComplete<T>(
         sftpPromise: Promise<T>,
-        transferObj: { isComplete: () => boolean; isCancelled: () => boolean },
-        sshSession?: { open: boolean },
-        pollIntervalMs: number = 500,
-        maxWaitMs: number = 0
-    ): Promise<T | 'completed_via_polling'> {
-        const startTime = Date.now();
+        transfer: StreamFileUpload | StreamFileDownload,
+        sshSession: { open: boolean } | undefined,
+        verify: () => Promise<TransferCheck>
+    ): Promise<T | 'confirmed'> {
         let pollTimer: ReturnType<typeof setTimeout> | undefined;
-        let pollingStopped = false;
+        let stopped = false;
 
-        const pollingPromise = new Promise<'completed_via_polling'>((resolve, reject) => {
-            const checkComplete = () => {
-                if (pollingStopped) {
+        const watch = new Promise<'confirmed'>((resolve, reject) => {
+            let checking = false;
+            let lastChange = 0;
+            let lastProgress: number | undefined;
+            const poll = () => {
+                if (stopped) {
                     return;
                 }
                 if (sshSession && sshSession.open === false) {
@@ -197,33 +199,65 @@ export class SFTPToolCategory extends BaseToolCategory {
                     reject(new Error('SSH connection lost during transfer'));
                     return;
                 }
-                if (transferObj.isCancelled()) {
+                if (transfer.isCancelled()) {
                     reject(new Error('Transfer cancelled'));
                     return;
                 }
-                if (transferObj.isComplete()) {
-                    this.logger.debug('[SFTP] Transfer detected as complete via polling');
-                    resolve('completed_via_polling');
-                    return;
+                if (transfer.isComplete()) {
+                    lastChange ||= Date.now();
+                    if (Date.now() - lastChange > this.TRANSFER_STALL_MS) {
+                        reject(new Error(`All data was sent or received, but the end of the transfer was not confirmed within ${this.TRANSFER_STALL_MS / 1000} s. Check the file before using it.`));
+                        return;
+                    }
+                    if (!checking) {
+                        checking = true;
+                        verify().then(({ done, progress }) => {
+                            if (done && !stopped && !transfer.isCancelled()) {
+                                resolve('confirmed');
+                            } else if (progress !== lastProgress) {
+                                lastProgress = progress;
+                                lastChange = Date.now();
+                            }
+                        }, error => {
+                            this.logger.debug(`[SFTP] Could not check the transfer: ${error?.message || error}`);
+                        }).finally(() => { checking = false; });
+                    }
                 }
-                if (maxWaitMs > 0 && (Date.now() - startTime) > maxWaitMs) {
-                    reject(new Error(`Transfer timed out after ${maxWaitMs}ms`));
-                    return;
-                }
-                pollTimer = setTimeout(checkComplete, pollIntervalMs);
+                pollTimer = setTimeout(poll, this.TRANSFER_POLL_MS);
             };
-
-            pollTimer = setTimeout(checkComplete, pollIntervalMs);
+            pollTimer = setTimeout(poll, this.TRANSFER_POLL_MS);
         });
 
         try {
-            return await Promise.race([sftpPromise, pollingPromise]);
+            return await Promise.race([sftpPromise, watch]);
         } finally {
-            pollingStopped = true;
+            stopped = true;
             if (pollTimer) {
                 clearTimeout(pollTimer);
             }
         }
+    }
+
+    /**
+     * Has an upload arrived? Tabby writes to "<path>.tabby-upload" and renames that when it is complete,
+     * so the file counts only when the temporary one is gone and the size is right.
+     */
+    private async checkUpload(sftp: any, remotePath: string, bytes: number): Promise<TransferCheck> {
+        const sizeOf = async (file: string): Promise<number | undefined> => {
+            try {
+                return (await sftp.stat(file)).size;
+            } catch (error: any) {
+                if (error?.code === 'ENOENT' || /no ?such ?file/i.test(String(error?.message || error))) {
+                    return undefined;
+                }
+                throw error;    // not an answer to whether the file exists
+            }
+        };
+        const pending = await sizeOf(`${remotePath}.tabby-upload`);
+        if (pending !== undefined) {
+            return { done: false, progress: pending };
+        }
+        return { done: await sizeOf(remotePath) === bytes };
     }
 
     // ============== Public methods for UI ==============
@@ -302,18 +336,38 @@ export class SFTPToolCategory extends BaseToolCategory {
         return sshTabs;
     }
 
-    private findSSHSession(locator: { sessionId?: string; tabIndex?: number; title?: string; profileName?: string }): { tab: any; sessionId: string } | null {
+    /** Throws TabAccessError when only terminals the user keeps from AI clients match. */
+    private findSSHSession(locator: { sessionId?: string; tabIndex?: number; title?: string; profileName?: string }, client: ActivityClient): { tab: any; sessionId: string } | null {
+        const all = this.findAllSSHTabs();
+        const active = this.activePane();
+        if (!locator.sessionId && locator.tabIndex === undefined && !locator.title && !locator.profileName && all.includes(active)) {
+            // Never pick another server because the active one is off limits
+            this.access.assertAccess(active, client);
+        }
+        const found = this.matchSSHSession(all.filter(tab => this.access.canAccess(tab, client)), locator)
+            ?? this.matchSSHSession(all, locator);
+        if (found) {
+            this.access.assertAccess(found.tab, client);
+        }
+        return found;
+    }
+
+    private activePane(): any {
+        const tab = this.app.activeTab;
+        return tab instanceof SplitTabComponent ? tab.getFocusedTab() : tab;
+    }
+
+    private matchSSHSession(sshTabs: any[], locator: { sessionId?: string; tabIndex?: number; title?: string; profileName?: string }): { tab: any; sessionId: string } | null {
         if (!sftpAvailable) return null;
 
-        const sshTabs = this.findAllSSHTabs();
         this.logger.debug(`[findSSHSession] Found ${sshTabs.length} SSH tabs, locator: ${JSON.stringify(locator)}`);
 
-        // CASE 1: No locator provided - return first SSH tab (if any) as default
+        // CASE 1: No locator provided - the active SSH terminal, otherwise the first one
         if (!locator.sessionId && locator.tabIndex === undefined && !locator.title && !locator.profileName) {
             if (sshTabs.length > 0) {
-                const tab = sshTabs[0];
+                const tab = sshTabs.find(candidate => candidate === this.activePane()) ?? sshTabs[0];
                 const sessionId = this.getOrCreateSessionId(tab);
-                this.logger.info(`[findSSHSession] No locator provided, using first SSH tab. sessionId=${sessionId}`);
+                this.logger.info(`[findSSHSession] No locator provided, using ${tab.title}. sessionId=${sessionId}`);
                 return { tab, sessionId };
             }
             this.logger.warn('[findSSHSession] No SSH tabs available');
@@ -600,16 +654,16 @@ Returns: Array of {name, path, isDirectory, size, modifiedTime}`,
                 ...this.sessionSchema,
                 path: z.string().optional().describe('Remote directory path (default: "/")')
             }),
-            handler: async (params: { sessionId?: string; tabIndex?: number; title?: string; path?: string }) => {
+            handler: async (params: { sessionId?: string; tabIndex?: number; title?: string; path?: string }, context?: any) => {
                 this.logger.info(`[sftp_list_files] Called with params: ${JSON.stringify(params)}`);
-                const session = this.findSSHSession(params);
+                const session = this.findSSHSession(params, McpActivityService.clientOf(context));
                 if (!session) {
                     this.logger.warn('[sftp_list_files] No SSH session found');
                     return { content: [{ type: 'text', text: JSON.stringify({ success: false, error: 'No SSH session found' }) }] };
                 }
                 this.logger.debug(`[sftp_list_files] Using session: ${session.sessionId}`);
 
-                if (!await this.confirmSftpOperation('sftp_list_files', session.tab.title || 'SSH', params.path || '/')) {
+                if (!await this.confirmSftpOperation('sftp_list_files', session.tab.title || 'SSH', params.path || '/', context)) {
                     return this.rejectedResponse('sftp_list_files');
                 }
 
@@ -658,15 +712,15 @@ Max size: Configurable in Settings (default: 1MB)`,
                 path: z.string().describe('Remote file path to read'),
                 maxSize: z.number().optional().describe('Max bytes (default: 1MB)')
             }),
-            handler: async (params: { sessionId?: string; tabIndex?: number; title?: string; path: string; maxSize?: number }) => {
+            handler: async (params: { sessionId?: string; tabIndex?: number; title?: string; path: string; maxSize?: number }, context?: any) => {
                 this.logger.info(`[sftp_read_file] Called: path=${params.path}`);
-                const session = this.findSSHSession(params);
+                const session = this.findSSHSession(params, McpActivityService.clientOf(context));
                 if (!session) {
                     this.logger.warn('[sftp_read_file] No SSH session found');
                     return { content: [{ type: 'text', text: JSON.stringify({ success: false, error: 'No SSH session found' }) }] };
                 }
 
-                if (!await this.confirmSftpOperation('sftp_read_file', session.tab.title || 'SSH', params.path)) {
+                if (!await this.confirmSftpOperation('sftp_read_file', session.tab.title || 'SSH', params.path, context)) {
                     return this.rejectedResponse('sftp_read_file');
                 }
 
@@ -744,16 +798,16 @@ For text content only. Use sftp_upload for binary files.`,
                 content: z.string().describe('Text content to write'),
                 append: z.boolean().optional().describe('Append instead of overwrite')
             }),
-            handler: async (params: { sessionId?: string; tabIndex?: number; title?: string; path: string; content: string; append?: boolean }) => {
+            handler: async (params: { sessionId?: string; tabIndex?: number; title?: string; path: string; content: string; append?: boolean }, context?: any) => {
                 this.logger.info(`[sftp_write_file] Called: path=${params.path}, contentLen=${params.content?.length}, append=${params.append}`);
-                const session = this.findSSHSession(params);
+                const session = this.findSSHSession(params, McpActivityService.clientOf(context));
                 if (!session) {
                     this.logger.warn('[sftp_write_file] No SSH session found');
                     return { content: [{ type: 'text', text: JSON.stringify({ success: false, error: 'No SSH session found' }) }] };
                 }
 
                 const writeDetail = `${params.append ? 'APPEND' : 'WRITE'} ${params.path} (${params.content?.length ?? 0} chars)\nContent: ${JSON.stringify(params.content)}`;
-                if (!await this.confirmSftpOperation('sftp_write_file', session.tab.title || 'SSH', writeDetail)) {
+                if (!await this.confirmSftpOperation('sftp_write_file', session.tab.title || 'SSH', writeDetail, context)) {
                     return this.rejectedResponse('sftp_write_file');
                 }
 
@@ -795,13 +849,13 @@ For text content only. Use sftp_upload for binary files.`,
                 ...this.sessionSchema,
                 path: z.string().describe('Directory path to create')
             }),
-            handler: async (params: { sessionId?: string; tabIndex?: number; title?: string; path: string }) => {
-                const session = this.findSSHSession(params);
+            handler: async (params: { sessionId?: string; tabIndex?: number; title?: string; path: string }, context?: any) => {
+                const session = this.findSSHSession(params, McpActivityService.clientOf(context));
                 if (!session) {
                     return { content: [{ type: 'text', text: JSON.stringify({ success: false, error: 'No SSH session found' }) }] };
                 }
 
-                if (!await this.confirmSftpOperation('sftp_mkdir', session.tab.title || 'SSH', params.path)) {
+                if (!await this.confirmSftpOperation('sftp_mkdir', session.tab.title || 'SSH', params.path, context)) {
                     return this.rejectedResponse('sftp_mkdir');
                 }
 
@@ -825,15 +879,15 @@ For text content only. Use sftp_upload for binary files.`,
                 path: z.string().describe('Path to delete'),
                 isDirectory: z.boolean().optional().describe('Force treat as directory')
             }),
-            handler: async (params: { sessionId?: string; tabIndex?: number; title?: string; path: string; isDirectory?: boolean }) => {
+            handler: async (params: { sessionId?: string; tabIndex?: number; title?: string; path: string; isDirectory?: boolean }, context?: any) => {
                 this.logger.info(`[sftp_delete] Called: path=${params.path}, isDirectory=${params.isDirectory}`);
-                const session = this.findSSHSession(params);
+                const session = this.findSSHSession(params, McpActivityService.clientOf(context));
                 if (!session) {
                     this.logger.warn('[sftp_delete] No SSH session found');
                     return { content: [{ type: 'text', text: JSON.stringify({ success: false, error: 'No SSH session found' }) }] };
                 }
 
-                if (!await this.confirmSftpOperation('sftp_delete', session.tab.title || 'SSH', `DELETE ${params.path}`)) {
+                if (!await this.confirmSftpOperation('sftp_delete', session.tab.title || 'SSH', `DELETE ${params.path}`, context)) {
                     return this.rejectedResponse('sftp_delete');
                 }
 
@@ -883,13 +937,13 @@ For text content only. Use sftp_upload for binary files.`,
                 sourcePath: z.string().describe('Current path'),
                 destPath: z.string().describe('New path')
             }),
-            handler: async (params: { sessionId?: string; tabIndex?: number; title?: string; sourcePath: string; destPath: string }) => {
-                const session = this.findSSHSession(params);
+            handler: async (params: { sessionId?: string; tabIndex?: number; title?: string; sourcePath: string; destPath: string }, context?: any) => {
+                const session = this.findSSHSession(params, McpActivityService.clientOf(context));
                 if (!session) {
                     return { content: [{ type: 'text', text: JSON.stringify({ success: false, error: 'No SSH session found' }) }] };
                 }
 
-                if (!await this.confirmSftpOperation('sftp_rename', session.tab.title || 'SSH', `${params.sourcePath} → ${params.destPath}`)) {
+                if (!await this.confirmSftpOperation('sftp_rename', session.tab.title || 'SSH', `${params.sourcePath} → ${params.destPath}`, context)) {
                     return this.rejectedResponse('sftp_rename');
                 }
 
@@ -918,13 +972,13 @@ For text content only. Use sftp_upload for binary files.`,
                 ...this.sessionSchema,
                 path: z.string().describe('Path to stat')
             }),
-            handler: async (params: { sessionId?: string; tabIndex?: number; title?: string; path: string }) => {
-                const session = this.findSSHSession(params);
+            handler: async (params: { sessionId?: string; tabIndex?: number; title?: string; path: string }, context?: any) => {
+                const session = this.findSSHSession(params, McpActivityService.clientOf(context));
                 if (!session) {
                     return { content: [{ type: 'text', text: JSON.stringify({ success: false, error: 'No SSH session found' }) }] };
                 }
 
-                if (!await this.confirmSftpOperation('sftp_stat', session.tab.title || 'SSH', params.path)) {
+                if (!await this.confirmSftpOperation('sftp_stat', session.tab.title || 'SSH', params.path, context)) {
                     return this.rejectedResponse('sftp_stat');
                 }
 
@@ -981,16 +1035,16 @@ Max upload size is configurable in Tabby Settings → MCP → SFTP.`,
             handler: async (params: {
                 sessionId?: string; tabIndex?: number; title?: string;
                 localPath: string; remotePath: string; sync?: boolean
-            }) => {
+            }, context?: any) => {
                 this.logger.info(`[sftp_upload] Called: localPath=${params.localPath}, remotePath=${params.remotePath}, sync=${params.sync !== false}`);
-                const session = this.findSSHSession(params);
+                const session = this.findSSHSession(params, McpActivityService.clientOf(context));
                 if (!session) {
                     this.logger.warn('[sftp_upload] No SSH session found');
                     return { content: [{ type: 'text', text: JSON.stringify({ success: false, error: 'No SSH session found' }) }] };
                 }
                 this.logger.debug(`[sftp_upload] Using session: ${session.sessionId}`);
 
-                if (!await this.confirmSftpOperation('sftp_upload', session.tab.title || 'SSH', `${params.localPath} → ${params.remotePath}`)) {
+                if (!await this.confirmSftpOperation('sftp_upload', session.tab.title || 'SSH', `${params.localPath} → ${params.remotePath}`, context)) {
                     return this.rejectedResponse('sftp_upload');
                 }
 
@@ -1061,7 +1115,7 @@ Max upload size is configurable in Tabby Settings → MCP → SFTP.`,
                             (bytes: number) => {
                                 if (!this.isTransferCancelled(task)) {
                                     task.bytesTransferred = bytes;
-                                    task.progress = Math.round((bytes / task.totalBytes) * 100);
+                                    task.progress = Math.min(100, Math.round((bytes / task.totalBytes) * 100));
                                     task.speed = bytes / ((Date.now() - task.startTime) / 1000);
                                 }
                             }
@@ -1078,18 +1132,20 @@ Max upload size is configurable in Tabby Settings → MCP → SFTP.`,
 
                         const sshSession = (session.tab as any).sshSession;
                         const uploadPromise = sftpSession.upload(params.remotePath, fileUpload);
-                        const result = await this.waitForTransferComplete(uploadPromise, fileUpload, sshSession);
+                        const upload = fileUpload;
+                        const result = await this.waitForTransferComplete(uploadPromise, upload, sshSession,
+                            () => this.checkUpload(sftpSession, params.remotePath, upload.getCompletedBytes()));
 
                         if (this.isTransferCancelled(task)) {
                             throw new Error('Transfer cancelled');
                         }
-                        if (result === 'completed_via_polling') {
-                            this.logger.info('[sftp_upload] Transfer completed via polling fallback');
+                        if (result === 'confirmed') {
+                            this.logger.info('[sftp_upload] Transfer confirmed without an answer from Tabby');
                         }
 
                         task.status = 'completed';
                         task.progress = 100;
-                        task.bytesTransferred = task.totalBytes;
+                        task.totalBytes = task.bytesTransferred = upload.getCompletedBytes();
                         task.endTime = Date.now();
                         this.emitTransferUpdate();
                     } catch (error: any) {
@@ -1179,16 +1235,16 @@ Max download size is configurable in Tabby Settings → MCP → SFTP.`,
             handler: async (params: {
                 sessionId?: string; tabIndex?: number; title?: string;
                 remotePath: string; localPath: string; sync?: boolean
-            }) => {
+            }, context?: any) => {
                 this.logger.info(`[sftp_download] Called: remotePath=${params.remotePath}, localPath=${params.localPath}, sync=${params.sync !== false}`);
-                const session = this.findSSHSession(params);
+                const session = this.findSSHSession(params, McpActivityService.clientOf(context));
                 if (!session) {
                     this.logger.warn('[sftp_download] No SSH session found');
                     return { content: [{ type: 'text', text: JSON.stringify({ success: false, error: 'No SSH session found' }) }] };
                 }
                 this.logger.debug(`[sftp_download] Using session: ${session.sessionId}`);
 
-                if (!await this.confirmSftpOperation('sftp_download', session.tab.title || 'SSH', `${params.remotePath} → ${params.localPath}`)) {
+                if (!await this.confirmSftpOperation('sftp_download', session.tab.title || 'SSH', `${params.remotePath} → ${params.localPath}`, context)) {
                     return this.rejectedResponse('sftp_download');
                 }
 
@@ -1276,7 +1332,7 @@ Max download size is configurable in Tabby Settings → MCP → SFTP.`,
                                 (bytes: number) => {
                                     if (!this.isTransferCancelled(task)) {
                                         task.bytesTransferred = bytes;
-                                        task.progress = Math.round((bytes / task.totalBytes) * 100);
+                                        task.progress = Math.min(100, Math.round((bytes / task.totalBytes) * 100));
                                         task.speed = bytes / ((Date.now() - task.startTime) / 1000);
                                     }
                                 }
@@ -1293,18 +1349,20 @@ Max download size is configurable in Tabby Settings → MCP → SFTP.`,
 
                             const sshSession = (session.tab as any).sshSession;
                             const downloadPromise = sftpSession.download(params.remotePath, fileDownload);
-                            const result = await this.waitForTransferComplete(downloadPromise, fileDownload, sshSession);
+                            const download = fileDownload;
+                            const result = await this.waitForTransferComplete(downloadPromise, download, sshSession,
+                                async () => ({ done: download.isQuiet(), progress: download.getCompletedBytes() }));
 
                             if (this.isTransferCancelled(task)) {
                                 throw new Error('Transfer cancelled');
                             }
-                            if (result === 'completed_via_polling') {
-                                this.logger.info('[sftp_download] Transfer completed via polling fallback');
+                            if (result === 'confirmed') {
+                                this.logger.info('[sftp_download] Transfer confirmed without an answer from Tabby');
                             }
 
                             task.status = 'completed';
                             task.progress = 100;
-                            task.bytesTransferred = task.totalBytes;
+                            task.totalBytes = task.bytesTransferred = download.getCompletedBytes();
                             task.endTime = Date.now();
                             this.emitTransferUpdate();
                         } catch (error: any) {
@@ -1467,7 +1525,7 @@ Max download size is configurable in Tabby Settings → MCP → SFTP.`,
             schema: z.object({
                 transferId: z.string().describe('Transfer task ID to cancel')
             }),
-            handler: async (params: { transferId: string }) => {
+            handler: async (params: { transferId: string }, context?: any) => {
                 const task = this.transferTasks.get(params.transferId);
                 if (!task) {
                     return {
@@ -1492,7 +1550,7 @@ Max download size is configurable in Tabby Settings → MCP → SFTP.`,
                 if (!await this.confirmSftpOperation(
                     'sftp_cancel_transfer',
                     task.connectionName,
-                    `${task.type}: ${task.localPath} ↔ ${task.remotePath}`
+                    `${task.type}: ${task.localPath} ↔ ${task.remotePath}`, context
                 )) {
                     return this.rejectedResponse('sftp_cancel_transfer');
                 }
@@ -1515,21 +1573,49 @@ Max download size is configurable in Tabby Settings → MCP → SFTP.`,
     }
 }
 
+/** What is known about a transfer whose data has all passed */
+interface TransferCheck {
+    done: boolean;
+    /** Changes while the server is still working on it */
+    progress?: number;
+}
+
+/**
+ * The parts of Tabby's FileTransfer that its SFTP session and UI may call besides reading and writing.
+ * Tabby reports why a transfer failed with setStatus(); without it, that call's TypeError hides the reason.
+ */
+abstract class TransferState {
+    private status = '';
+    private readonly started = Date.now();
+
+    abstract getSize(): number;
+    abstract getCompletedBytes(): number;
+
+    getStatus(): string { return this.status; }
+    setStatus(status: string): void { this.status = status; }
+    getTotalSize(): number { return this.getSize(); }
+    setTotalSize(_size: number): void { /* the size is known from the start */ }
+    setCompleted(_completed: boolean): void { /* follows from the bytes transferred */ }
+    getSpeed(): number { return this.getCompletedBytes() * 1000 / Math.max(1, Date.now() - this.started); }
+}
+
 /**
  * Stream-based FileUpload adapter for SFTP upload
  * Reads file in chunks to prevent OOM on large files
  */
-class StreamFileUpload {
+export class StreamFileUpload extends TransferState {
     private fd: number | null = null;
     private name: string;
     private filePath: string;
     private size: number;
     private position = 0;
+    private ended = false;
     private readonly chunkSize = 64 * 1024; // 64KB chunks
     private onProgress: (bytes: number) => void;
     private cancelled = false;
 
     constructor(filePath: string, size: number, onProgress?: (bytes: number) => void) {
+        super();
         this.name = path.basename(filePath);
         this.filePath = filePath;
         this.size = size;
@@ -1546,7 +1632,8 @@ class StreamFileUpload {
     getSize(): number { return this.size; }
     getMode(): number { return 0o644; }
     getCompletedBytes(): number { return this.position; }
-    isComplete(): boolean { return this.position >= this.size; }
+    /** Tabby has asked for more and learned that there is none: everything before is written */
+    isComplete(): boolean { return this.ended; }
     isCancelled(): boolean { return this.cancelled; }
 
     cancel(): void {
@@ -1559,13 +1646,17 @@ class StreamFileUpload {
         if (this.fd === null) this.open();
 
         if (this.position >= this.size) {
+            this.ended = true;
             return new Uint8Array(0);
         }
 
         const buffer = Buffer.alloc(this.chunkSize);
         const bytesRead = fs.readSync(this.fd!, buffer, 0, this.chunkSize, this.position);
 
-        if (bytesRead === 0) return new Uint8Array(0);
+        if (bytesRead === 0) {
+            this.ended = true;
+            return new Uint8Array(0);
+        }
 
         this.position += bytesRead;
         this.onProgress(this.position);
@@ -1594,16 +1685,19 @@ class StreamFileUpload {
  * Stream-based FileDownload adapter for SFTP download
  * Writes file in chunks to prevent OOM and enable immediate disk persistence
  */
-class StreamFileDownload {
+export class StreamFileDownload extends TransferState {
     private fd: number | null = null;
     private name: string;
     private filePath: string;
     private expectedSize: number;
     private bytesReceived = 0;
+    private lastWrite = 0;
+    private closed = false;
     private onProgress: (bytes: number) => void;
     private cancelled = false;
 
     constructor(filePath: string, size: number, onProgress?: (bytes: number) => void) {
+        super();
         this.name = path.basename(filePath);
         this.filePath = filePath;
         this.expectedSize = size;
@@ -1627,6 +1721,8 @@ class StreamFileDownload {
     getMode(): number { return 0o644; }
     getCompletedBytes(): number { return this.bytesReceived; }
     isComplete(): boolean { return this.bytesReceived >= this.expectedSize; }
+    /** Data came, and no more of it for a while */
+    isQuiet(): boolean { return this.bytesReceived > 0 && Date.now() - this.lastWrite > 3000; }
     isCancelled(): boolean { return this.cancelled; }
 
     cancel(): void {
@@ -1636,10 +1732,13 @@ class StreamFileDownload {
 
     async write(buffer: Uint8Array): Promise<void> {
         if (this.cancelled) throw new Error('Transfer cancelled');
+        // Opening the file again would empty it
+        if (this.closed) throw new Error('Transfer already finished');
         if (this.fd === null) this.open();
 
         fs.writeSync(this.fd!, buffer);
         this.bytesReceived += buffer.length;
+        this.lastWrite = Date.now();
         this.onProgress(this.bytesReceived);
     }
 
@@ -1649,6 +1748,11 @@ class StreamFileDownload {
     }
 
     close(): void {
+        // An empty file has no write() that would create it
+        if (!this.closed && !this.cancelled && this.bytesReceived === 0) {
+            this.open();
+        }
+        this.closed = true;
         if (this.fd !== null) {
             try {
                 fs.closeSync(this.fd);

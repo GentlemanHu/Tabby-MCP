@@ -1,4 +1,6 @@
 import type { ExecRule } from '../tools/execDrivers';
+import type { AccessRule } from '../utils/accessRules';
+import type { ClientStyle } from '../utils/clientIdentity';
 
 /**
  * MCP Tool definition interface
@@ -138,9 +140,25 @@ export interface McpConfig {
     /** AI activity indicators on terminal tabs (Issue #22) */
     activity?: {
         showIndicators?: boolean;
+        groupTabs?: boolean;
+        tabStyle?: 'ring' | 'fill' | 'line' | 'number';
+        animate?: boolean;
+        terminalChip?: 'always' | 'busy' | 'never';
+        frame?: boolean;
+        clients?: ClientStyle[];
         lockInput?: boolean;
         recentSeconds?: number;
         dockBadge?: boolean;
+    };
+    /** Let Tabby ask before AI closes a busy tab: all but those AI opened (default), always, never */
+    closeConfirmation?: 'others' | 'always' | 'never';
+    /** Introduce new features once after an update */
+    showGuide?: boolean;
+    /** Which terminals AI clients may see and use (Issue #22) */
+    tabAccess?: {
+        mode?: 'all' | 'allowed';
+        rules?: AccessRule[];
+        separateClients?: boolean;
     };
     /** Internal loopback handover secret; generated lazily and never exposed by MCP endpoints */
     serverControlToken?: string;

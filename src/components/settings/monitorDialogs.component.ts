@@ -30,7 +30,7 @@ import { McpSettingsContext } from './settingsContext.service';
                 <td>
                   <div class="mono" [title]="s.id">{{ s.id.slice(0, 8) }}…</div>
                   <div class="sub" *ngIf="s.clientName || s.userAgent" [title]="s.userAgent || ''">
-                    {{ s.clientName ? s.clientName + (s.clientVersion ? ' ' + s.clientVersion : '') : s.userAgent }}
+                    {{ s.clientName ? s.clientLabel + (s.clientVersion ? ' ' + s.clientVersion : '') : s.userAgent }}
                     <span class="pill" *ngIf="s.revived">{{ t('mcp.monitor.resumed') }}</span>
                   </div>
                 </td>
